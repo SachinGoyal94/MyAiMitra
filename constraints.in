@@ -1,0 +1,46 @@
+# Versions of everything the backend services use directly.
+#
+# Each service lists what it needs in its own requirements.in and points here with
+# `-c`, so a version is bumped in exactly one place. The service requirements.txt
+# files are generated from these; regenerate them with `python scripts/update_locks.py`.
+
+# web service
+fastapi==0.168.5
+uvicorn==0.58.0
+gunicorn==27.0.1
+python-multipart==0.0.37
+pydantic==2.14.4
+python-dotenv==1.2.5
+
+# database
+sqlalchemy==2.1.10
+pymysql==1.2.4
+mysql-connector-python==26.10.0
+
+# accounts
+bcrypt==5.1.0
+python-jose==3.5.0
+
+# models
+langchain-core==1.9.6
+langchain-google-genai==4.3.7
+langchain-groq==1.2.1
+langchain-ollama==1.2.0
+langchain-community==0.4.2
+langchain-tavily==0.2.18
+crewai==1.15.54
+
+# sources
+requests==2.34.2
+beautifulsoup4==4.15.0
+youtube-transcript-api==1.2.6
+wikipedia==1.4.0
+
+# other providers
+pyflowchart==0.6.0
+bytez==3.0.1
+
+# development (used through requirements-dev.in)
+pytest==9.2.0
+ruff==0.17.8
+httpx==0.28.1

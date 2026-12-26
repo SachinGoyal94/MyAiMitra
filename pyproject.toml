@@ -1,0 +1,29 @@
+[project]
+name = "myaimitra-backends"
+version = "2.0"
+description = "Backend services of MyAiMitra. Each folder under Backend/ is one independently deployed service."
+# The Azure app service runs Python 3.12, the HF Spaces run 3.13.
+requires-python = ">=3.12,<3.14"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+# The service folders are flat (main.py, config.py, models.py ...), each deployed on its own,
+# so their modules are imported by bare name and the test folders live beside them.
+extend-exclude = [".venv", ".cache", "frontend", "node_modules", ".v2c"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4", "SIM", "RUF"]
+ignore = [
+    "E402",   # services set an environment default before importing crewAI
+    "E501",   # long lines are allowed (prompts and messages); ruff format wraps code
+    "B008",   # FastAPI's Form()/Depends() in argument defaults
+    "RUF012", # SQLAlchemy model attributes are class-level by design
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["B011", "SIM117"]  # pytest.fail() and stacked context managers are fine in tests
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -p no:cacheprovider"

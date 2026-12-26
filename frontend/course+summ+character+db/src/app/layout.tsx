@@ -14,35 +14,34 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AI Mitra — Your AI Companion",
+  title: "AI Mitra — Unified AI Workspace",
   description:
-    "Your intelligent companion for learning and creation. Chat with AI, generate courses, summarize documents, and more.",
+    "Chat with live AI models, build custom characters, generate full courses, summarize web & YouTube content, query MySQL databases, and draw flowcharts.",
   keywords: [
     "AI Mitra",
-    "AI Assistant",
+    "AI Workspace",
     "Course Generator",
     "Summarizer",
     "Character Chat",
-    "Next.js",
+    "Database Chat",
+    "Flowchart Generator",
   ],
   authors: [{ name: "AI Mitra" }],
   icons: {
     icon: "/favicon.svg",
   },
-
   openGraph: {
-    title: "AI Mitra",
+    title: "AI Mitra — Unified AI Workspace",
     description:
-      "Your intelligent companion for learning and creation.",
+      "One fast workspace for AI chat, characters, courses, summaries, SQL queries, and flowcharts.",
     siteName: "AI Mitra",
     type: "website",
   },
-
   twitter: {
     card: "summary_large_image",
-    title: "AI Mitra",
+    title: "AI Mitra — Unified AI Workspace",
     description:
-      "Your intelligent companion for learning and creation.",
+      "One fast workspace for AI chat, characters, courses, summaries, SQL queries, and flowcharts.",
   },
 };
 
@@ -52,7 +51,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" className="dark" suppressHydrationWarning>
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
       >

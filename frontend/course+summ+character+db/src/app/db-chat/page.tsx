@@ -1,16 +1,25 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  AlertCircle,
+  ArrowUp,
+  CheckCircle2,
+  Database,
+  Eye,
+  EyeOff,
+  Loader2,
+  Plug,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react'
+import AppShell from '@/components/AppShell'
+import MarkdownText from '@/components/MarkdownText'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { ScrollArea } from '@/components/ui/scroll-area'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Loader2, Database, MessageCircle, Send, Settings, Server, User, Lock, Globe, Bot, CheckCircle, AlertCircle, Eye, EyeOff, Plug } from 'lucide-react'
-import { useRouter } from 'next/navigation'
-import AuroraBackground from '@/components/ui/AuroraBackground'
 
 interface ChatMessage {
   id: number
@@ -27,566 +36,434 @@ interface DatabaseConfig {
   mysql_port: string
 }
 
+const EXAMPLE_QUERIES = [
+  'Show me all tables',
+  'How many users do we have?',
+  'What are our top-selling products?',
+  'Find recent orders',
+]
+
 export default function DBChatPage() {
-  const router = useRouter()
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [currentQuery, setCurrentQuery] = useState('')
-  const [mockMode, setMockMode] = useState(true) // Start with mock mode enabled
+  const [mockMode, setMockMode] = useState(true)
   const [showPassword, setShowPassword] = useState(false)
   const chatEndRef = useRef<HTMLDivElement>(null)
-  
-  // Database configuration
+
   const [dbConfig, setDbConfig] = useState<DatabaseConfig>({
     mysql_host: '',
     mysql_user: '',
     mysql_password: '',
     mysql_db: '',
-    mysql_port: '3306'
+    mysql_port: '3306',
   })
 
-
-
-  // Auto scroll to bottom when new messages arrive
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+  }, [messages, isLoading])
 
-  const handleSendMessage = async () => {
-    if (!currentQuery.trim()) return
+  const configComplete = Boolean(
+    dbConfig.mysql_host.trim() &&
+      dbConfig.mysql_user.trim() &&
+      dbConfig.mysql_password &&
+      dbConfig.mysql_db.trim() &&
+      dbConfig.mysql_port.trim()
+  )
 
-    // For live mode, check if database config is filled
-    if (!mockMode) {
-      if (!dbConfig.mysql_host || !dbConfig.mysql_user || !dbConfig.mysql_password || !dbConfig.mysql_db || !dbConfig.mysql_port) {
-        setError('Please fill in all database connection fields before sending queries')
-        return
-      }
+  const handleConfigChange = (field: keyof DatabaseConfig, value: string) => {
+    setDbConfig((prev) => ({ ...prev, [field]: value }))
+  }
+
+  const handleSendMessage = async (promptOverride?: string) => {
+    const query = (promptOverride ?? currentQuery).trim()
+    if (!query || isLoading) return
+
+    if (!mockMode && !configComplete) {
+      setError('Fill in all MySQL connection fields before sending a query.')
+      return
     }
 
-    const userMessage: ChatMessage = {
-      id: Date.now(),
-      type: 'user',
-      content: currentQuery.trim(),
-      timestamp: new Date().toISOString()
-    }
-
-    setMessages(prev => [...prev, userMessage])
+    setMessages((prev) => [
+      ...prev,
+      { id: Date.now(), type: 'user', content: query, timestamp: new Date().toISOString() },
+    ])
     setCurrentQuery('')
     setIsLoading(true)
     setError(null)
+    setNotice(null)
 
     try {
-      let response: any
-
+      let answer = ''
       if (mockMode) {
-        // Mock response for demo
-        await new Promise(resolve => setTimeout(resolve, 1500))
-        
-        // Generate contextual mock responses
-        const query = currentQuery.toLowerCase()
-        let mockResponse = ''
-        
-        if (query.includes('table') || query.includes('show')) {
-          mockResponse = `I found the following tables in your database:\n\n📋 **Tables Found:**\n• **users** - User accounts and profiles\n• **orders** - Customer orders and transactions\n• **products** - Product catalog and inventory\n• **categories** - Product categories\n• **order_items** - Order line items\n\nTotal: 5 tables\n\nWould you like me to show the structure of any specific table?`
-        } else if (query.includes('user') || query.includes('customer')) {
-          mockResponse = `📊 **User Data Analysis:**\n\n**Total Users:** 1,247\n**Active Users:** 892 (71.5%)\n**New Users (last 30 days):** 45\n\n**Recent User Activity:**\n• Most active: john.doe@example.com (23 logins)\n• Newest signup: emily.wilson@example.com (2 hours ago)\n• Top region: United States (45% of users)\n\nWould you like more detailed user analytics?`
-        } else if (query.includes('order') || query.includes('purchase')) {
-          mockResponse = `🛒 **Order Analysis:**\n\n**Total Orders:** 3,456\n**Revenue:** $124,567.89\n**Average Order Value:** $36.04\n\n**Recent Orders:**\n• Last 24 hours: 23 orders ($2,345.67)\n• Pending: 8 orders\n• Completed: 3,448 orders\n\n**Top Products:**\n1. Premium Widget - 234 orders\n2. Standard Gadget - 189 orders\n3. Deluxe Tool - 156 orders\n\nNeed more specific order information?`
-        } else if (query.includes('product') || query.includes('inventory')) {
-          mockResponse = `📦 **Product Inventory:**\n\n**Total Products:** 156\n**In Stock:** 142 (91%)\n**Low Stock:** 8 items\n**Out of Stock:** 6 items\n\n**Top Selling Products:**\n1. Premium Widget - 234 sold, 45 remaining\n2. Standard Gadget - 189 sold, 67 remaining\n3. Deluxe Tool - 156 sold, 12 remaining\n\n**Categories:**\n• Electronics: 45 products\n• Tools: 38 products\n• Accessories: 73 products\n\nWould you like to see details for any specific product?`
+        await new Promise((resolve) => setTimeout(resolve, 650))
+        const q = query.toLowerCase()
+        if (q.includes('table') || q.includes('show')) {
+          answer =
+            '### Tables Found (Demo)\n- `users` — accounts and profiles\n- `orders` — customer orders\n- `products` — catalog and inventory\n- `categories` — product groups\n- `order_items` — order line items'
+        } else if (q.includes('user') || q.includes('customer')) {
+          answer =
+            '### User Summary (Demo)\n- **Total users:** 1,247\n- **Active (30d):** 892 (71.5%)\n- **New signups (30d):** 45'
+        } else if (q.includes('order') || q.includes('purchase')) {
+          answer =
+            '### Order Summary (Demo)\n- **Total orders:** 3,456\n- **Revenue:** $124,567.89\n- **Average order value:** $36.04\n- **Last 24h:** 23 orders'
+        } else if (q.includes('product') || q.includes('inventory')) {
+          answer =
+            '### Inventory Snapshot (Demo)\n1. **Premium Widget** — 234 sold, 45 in stock\n2. **Standard Gadget** — 189 sold, 67 in stock\n3. **Deluxe Tool** — 156 sold, 12 in stock'
         } else {
-          mockResponse = `I understand you're asking about: "${currentQuery}"\n\nIn **Mock Mode**, I can help you with various database queries like:\n\n📊 **Data Analysis:**\n• User statistics and trends\n• Order analytics and revenue\n• Product performance metrics\n• Inventory management\n\n🔍 **Schema Exploration:**\n• Table structures and relationships\n• Column types and constraints\n• Index information\n• Foreign key relationships\n\n**Try asking:**\n• "Show me all tables"\n• "How many users do we have?"\n• "What are our top-selling products?"\n• "Find recent orders"\n\nSince this is mock mode, I'm providing simulated responses. Connect to a real database to get actual data!`
+          answer = `Demo response for: **${query}**\n\nSwitch to **Live DB** in the left panel to query your own public MySQL or TiDB database over a read-only session.`
         }
-        
-        response = { response: mockResponse }
       } else {
-        // Send all database credentials with every query to our local API route
-        const requestData = {
-          query: currentQuery.trim(),
-          mysql_host: dbConfig.mysql_host,
-          mysql_user: dbConfig.mysql_user,
-          mysql_password: dbConfig.mysql_password,
-          mysql_db: dbConfig.mysql_db,
-          mysql_port: dbConfig.mysql_port
-        }
-        
-        console.log('Sending request to local API with data:', requestData)
-        
-        const apiResponse = await fetch('/api/database-chat', {
+        const res = await fetch('/api/database-chat', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(requestData)
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, ...dbConfig }),
         })
-
-        console.log('API Response status:', apiResponse.status)
-        console.log('API Response headers:', Object.fromEntries(apiResponse.headers.entries()))
-
-        if (!apiResponse.ok) {
-          const errorData = await apiResponse.json().catch(() => ({}))
-          console.error('API Error Response:', errorData)
-          
-          // Enhanced error message with more details
-          let errorMessage = `Query failed: ${apiResponse.status} ${apiResponse.statusText}`
-          if (errorData.error) {
-            errorMessage = errorData.error
-          }
-          if (errorData.details) {
-            errorMessage += `\n\nDetails: ${errorData.details}`
-          }
-          if (errorData.suggestion) {
-            errorMessage += `\n\nSuggestion: ${errorData.suggestion}`
-          }
-          
-          throw new Error(errorMessage)
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}))
+          throw new Error(errData.error || `Query failed (${res.status}).`)
         }
-
-        response = await apiResponse.json()
-        console.log('API Success Response:', response)
+        const data = await res.json()
+        answer = String(data.response || data.answer || 'No response received.')
       }
 
-      const assistantMessage: ChatMessage = {
-        id: Date.now() + 1,
-        type: 'assistant',
-        content: response.response || response.answer || 'No response received',
-        timestamp: new Date().toISOString()
-      }
-
-      setMessages(prev => [...prev, assistantMessage])
+      setMessages((prev) => [
+        ...prev,
+        { id: Date.now() + 1, type: 'assistant', content: answer, timestamp: new Date().toISOString() },
+      ])
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to send query'
-      
-      // Check if it's a network/connectivity issue
-      if (errorMessage.includes('Failed to fetch') || errorMessage.includes('Network error') || errorMessage.includes('fetch failed')) {
-        setError(`🌐 **Network Connection Error**\n\n${errorMessage}\n\n**The external database API appears to be unavailable.**\n\n**Recommended Solutions:**\n✅ **Use Mock Mode** - Toggle to Mock Mode above to test the interface immediately\n🔄 **Try Again Later** - The external service might be temporarily down\n🌐 **Check Internet** - Verify your network connection\n\n**Current Mode:** ${mockMode ? 'Mock Mode (should work offline)' : 'Live Database Mode (API unavailable)'}`)
-      } else if (errorMessage.includes('Connection test failed')) {
-        // Already formatted error from testConnection
-        setError(errorMessage)
-      } else {
-        setError(`${errorMessage}`)
-      }
+      setError(err instanceof Error ? err.message : 'Failed to run query.')
     } finally {
       setIsLoading(false)
     }
-  }
-
-  const handleConfigChange = (field: keyof DatabaseConfig, value: string) => {
-    setDbConfig(prev => ({ ...prev, [field]: value }))
   }
 
   const testConnection = async () => {
     if (mockMode) {
-      setError('Connection test not needed in Mock Mode - it works offline!')
+      setNotice('Demo Mode works offline — switch to Live DB to test a real MySQL connection.')
+      setError(null)
       return
     }
-
-    if (!dbConfig.mysql_host || !dbConfig.mysql_user || !dbConfig.mysql_password || !dbConfig.mysql_db || !dbConfig.mysql_port) {
-      setError('Please fill in all database connection fields first')
+    if (!configComplete) {
+      setError('Fill in all database connection fields first.')
+      setNotice(null)
       return
     }
-
     setIsLoading(true)
     setError(null)
-
+    setNotice(null)
     try {
-      const requestData = {
-        query: "SELECT 1 as test",
-        mysql_host: dbConfig.mysql_host,
-        mysql_user: dbConfig.mysql_user,
-        mysql_password: dbConfig.mysql_password,
-        mysql_db: dbConfig.mysql_db,
-        mysql_port: dbConfig.mysql_port
-      }
-      
-      console.log('Testing connection with:', { ...requestData, mysql_password: '***' })
-      
-      const apiResponse = await fetch('/api/database-chat', {
+      const res = await fetch('/api/database-chat', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestData)
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: 'SELECT 1 as test', ...dbConfig }),
       })
-
-      if (!apiResponse.ok) {
-        const errorData = await apiResponse.json().catch(() => ({}))
-        throw new Error(`Connection test failed: ${errorData.error || apiResponse.statusText}`)
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData.error || `Connection test failed (${res.status}).`)
       }
-
-      const response = await apiResponse.json()
-      setError('✅ Connection test successful! Your database is accessible.')
-      
+      setNotice(`Connected cleanly to ${dbConfig.mysql_db} on ${dbConfig.mysql_host}.`)
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Connection test failed'
-      setError(`❌ **Connection Test Failed**\n\n${errorMessage}\n\n**Troubleshooting Tips:**\n• Verify database server is running and accessible\n• Check if host, port, username, password, and database name are correct\n• Ensure your database allows remote connections\n• Check firewall settings\n• Try using Mock Mode to test the interface`)
+      setError(err instanceof Error ? err.message : 'Connection test failed.')
     } finally {
       setIsLoading(false)
     }
   }
 
-  const clearChat = () => {
-    setMessages([])
-    setError(null)
-  }
-
   return (
-    <div className="min-h-screen relative overflow-hidden text-white">
-      <AuroraBackground />
-
-      <style jsx>{`
-        @keyframes float {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-10px); }
-        }
-        @keyframes slide-up {
-          from { 
-            opacity: 0;
-            transform: translateY(20px);
-          }
-          to { 
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-        .float-animation {
-          animation: float 4s ease-in-out infinite;
-        }
-        .slide-up {
-          animation: slide-up 0.6s ease-out;
-        }
-      `}</style>
-
-      <div className="max-w-7xl mx-auto p-4 relative z-10">
-        {/* Header */}
-        <div className="text-center mb-8 slide-up">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-gradient-to-br from-green-500 to-emerald-600 rounded-2xl mb-4 shadow-[0_0_30px_rgba(34,197,94,0.4)] float-animation">
-            <Database className="w-8 h-8 text-white" />
-          </div>
-          <h1 className="text-4xl font-bold bg-gradient-to-r from-green-200 via-emerald-200 to-cyan-200 bg-clip-text text-transparent mb-2">
-            Database Chat
-          </h1>
-          <p className="text-lg text-indigo-300/70">
-            Chat with your MySQL database using natural language
-          </p>
-          <Button 
-            variant="outline" 
-            onClick={() => router.push('/')}
-            className="mt-4 border-white/20 text-white/70 bg-white/5 hover:bg-white/10"
+    <AppShell
+      title="Database Chat"
+      subtitle="Ask natural-language questions against a MySQL database"
+      fullHeight
+      badge={
+        mockMode ? (
+          <Badge className="border-amber-500/25 bg-amber-500/10 text-[11px] text-amber-300 hover:bg-amber-500/10">
+            Demo
+          </Badge>
+        ) : (
+          <Badge className="gap-1 border-emerald-500/25 bg-emerald-500/10 text-[11px] text-emerald-300 hover:bg-emerald-500/10">
+            <ShieldCheck className="h-3 w-3" />
+            Read-only
+          </Badge>
+        )
+      }
+      actions={
+        messages.length > 0 ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setMessages([])
+              setError(null)
+              setNotice(null)
+            }}
+            className="h-8 gap-1.5 border-white/[0.1] bg-white/[0.03] text-xs text-zinc-300 hover:bg-white/[0.07]"
           >
-            ← Back to Home
+            <Trash2 className="h-3.5 w-3.5" />
+            Clear
           </Button>
-        </div>
+        ) : null
+      }
+    >
+      <div className="flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+        {/* Connection Sidebar */}
+        <aside className="shrink-0 border-b border-white/[0.07] bg-[#0c0c0f] p-4 lg:w-80 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+          <div className="space-y-4">
+            {/* Mode toggle */}
+            <div className="grid grid-cols-2 rounded-lg border border-white/[0.07] bg-[#09090b] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMockMode(true)
+                  setError(null)
+                  setNotice(null)
+                }}
+                className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                  mockMode ? 'bg-white/[0.1] text-white' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Demo Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMockMode(false)
+                  setError(null)
+                  setNotice(null)
+                }}
+                className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                  !mockMode ? 'bg-white/[0.1] text-white' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Live DB
+              </button>
+            </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Database Configuration Sidebar */}
-          <div className="lg:col-span-1">
-            <Card className="shadow-2xl border border-white/10 bg-black/50 backdrop-blur-xl rounded-2xl slide-up h-fit">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-white">
-                  <Settings className="w-5 h-5 text-green-400" />
-                  Database Configuration
-                </CardTitle>
-                <CardDescription className="text-indigo-300/60">
-                  {mockMode ? '✅ Mock Mode Active - Works Offline' : '⚠️ Live DB Mode - External API May Be Unavailable'}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {/* Mock Mode Toggle */}
-                <div className="flex items-center justify-between p-3 bg-white/5 border border-white/10 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <Bot className="w-4 h-4 text-indigo-300" />
-                    <span className="text-sm text-indigo-200/80">
-                      {mockMode ? 'Mock Mode Active' : 'Live DB Mode'}
-                    </span>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setMockMode(!mockMode)}
-                    className={`text-xs ${mockMode ? 'bg-green-500/20 border-green-500/30 text-green-300' : 'bg-white/5 border-white/20 text-indigo-200/70'}`}
-                  >
-                    {mockMode ? '✓ Mock' : 'Live DB'}
-                  </Button>
+            {mockMode ? (
+              <div className="space-y-3 rounded-xl border border-white/[0.07] bg-white/[0.02] p-3.5 text-xs leading-relaxed text-zinc-400">
+                <p className="font-medium text-zinc-200">Offline demo database</p>
+                <p>
+                  Try queries against a simulated e-commerce schema (
+                  <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[11px] text-zinc-200">users</code>,{' '}
+                  <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[11px] text-zinc-200">orders</code>,{' '}
+                  <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[11px] text-zinc-200">products</code>,{' '}
+                  <code className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[11px] text-zinc-200">categories</code>
+                  ). Switch to <strong className="text-zinc-200">Live DB</strong> to connect a
+                  public MySQL or TiDB instance.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-[11px] leading-relaxed text-emerald-200/90">
+                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>
+                    Every session is forced <strong>read-only</strong> and private/internal IPs are
+                    blocked.
+                  </span>
                 </div>
 
-                {!mockMode && (
-                  <>
-                    <div className="p-3 bg-orange-500/10 border border-orange-500/20 rounded-lg">
-                      <p className="text-xs text-orange-300">
-                        ⚠️ <strong>Warning:</strong> The external database API appears to be currently unavailable. Consider using Mock Mode for testing.
-                      </p>
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="mysql_host" className="flex items-center gap-2 text-indigo-200">
-                        <Server className="w-4 h-4" />
-                        Host *
-                      </Label>
-                      <Input
-                        id="mysql_host"
-                        placeholder="localhost or IP address"
-                        value={dbConfig.mysql_host}
-                        onChange={(e) => handleConfigChange('mysql_host', e.target.value)}
-                        className="bg-white/5 border-white/20 text-white placeholder:text-white/40 focus:border-green-500/50 focus:ring-green-500/30"
-                        disabled={isLoading}
-                      />
-                    </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="mysql_host" className="text-xs text-zinc-300">
+                    Host
+                  </Label>
+                  <Input
+                    id="mysql_host"
+                    value={dbConfig.mysql_host}
+                    onChange={(e) => handleConfigChange('mysql_host', e.target.value)}
+                    placeholder="gateway01.us-east-1.prod.aws.tidbcloud.com"
+                    className="h-9 border-white/[0.1] bg-[#09090b] text-xs text-white placeholder:text-zinc-600"
+                  />
+                </div>
 
-                    <div className="space-y-2">
-                      <Label htmlFor="mysql_user" className="flex items-center gap-2 text-indigo-200">
-                        <User className="w-4 h-4" />
-                        Username *
-                      </Label>
-                      <Input
-                        id="mysql_user"
-                        placeholder="database username"
-                        value={dbConfig.mysql_user}
-                        onChange={(e) => handleConfigChange('mysql_user', e.target.value)}
-                        className="bg-white/5 border-white/20 text-white placeholder:text-white/40 focus:border-green-500/50 focus:ring-green-500/30"
-                        disabled={isLoading}
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="mysql_password" className="flex items-center gap-2 text-indigo-200">
-                        <Lock className="w-4 h-4" />
-                        Password *
-                      </Label>
-                      <div className="relative">
-                        <Input
-                          id="mysql_password"
-                          type={showPassword ? "text" : "password"}
-                          placeholder="database password"
-                          value={dbConfig.mysql_password}
-                          onChange={(e) => handleConfigChange('mysql_password', e.target.value)}
-                          className="bg-white/5 border-white/20 text-white placeholder:text-white/40 focus:border-green-500/50 focus:ring-green-500/30 pr-10"
-                          disabled={isLoading}
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent text-white/50 hover:text-white"
-                          onClick={() => setShowPassword(!showPassword)}
-                        >
-                          {showPassword ? (
-                            <EyeOff className="h-4 w-4" />
-                          ) : (
-                            <Eye className="h-4 w-4" />
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="mysql_db" className="flex items-center gap-2 text-indigo-200">
-                        <Database className="w-4 h-4" />
-                        Database Name *
-                      </Label>
-                      <Input
-                        id="mysql_db"
-                        placeholder="database name"
-                        value={dbConfig.mysql_db}
-                        onChange={(e) => handleConfigChange('mysql_db', e.target.value)}
-                        className="bg-white/5 border-white/20 text-white placeholder:text-white/40 focus:border-green-500/50 focus:ring-green-500/30"
-                        disabled={isLoading}
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="mysql_port" className="flex items-center gap-2 text-indigo-200">
-                        <Globe className="w-4 h-4" />
-                        Port *
-                      </Label>
-                      <Input
-                        id="mysql_port"
-                        placeholder="3306"
-                        value={dbConfig.mysql_port}
-                        onChange={(e) => handleConfigChange('mysql_port', e.target.value)}
-                        className="bg-white/5 border-white/20 text-white placeholder:text-white/40 focus:border-green-500/50 focus:ring-green-500/30"
-                        disabled={isLoading}
-                      />
-                    </div>
-
-                    <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
-                      <p className="text-xs text-blue-300">
-                        💡 <strong>Tip:</strong> All database credentials are sent with every query for maximum flexibility. No need to connect first!
-                      </p>
-                    </div>
-
-                    {/* Connection Test Button */}
-                    <Button 
-                      onClick={testConnection}
-                      variant="outline"
-                      disabled={isLoading}
-                      className="w-full border-green-500/30 text-green-300 bg-green-500/10 hover:bg-green-500/20"
-                    >
-                      {isLoading ? (
-                        <>
-                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                          Testing...
-                        </>
-                      ) : (
-                        <>
-                          <Plug className="mr-2 h-4 w-4" />
-                          Test Connection
-                        </>
-                      )}
-                    </Button>
-                  </>
-                )}
-
-                {messages.length > 0 && (
-                  <Button 
-                    onClick={clearChat}
-                    variant="outline"
-                    className="w-full border-white/10 text-white/60 bg-white/5 hover:bg-white/10"
-                  >
-                    Clear Chat
-                  </Button>
-                )}
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Chat Interface */}
-          <div className="lg:col-span-2">
-            <Card className="shadow-2xl border border-white/10 bg-black/50 backdrop-blur-xl rounded-2xl slide-up h-[600px] flex flex-col">
-              <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-white">
-                  <MessageCircle className="w-5 h-5 text-green-400" />
-                  Database Chat Interface
-                </CardTitle>
-                <CardDescription className="text-indigo-300/60">
-                  {mockMode ? 
-                    'Ask questions about your database in Mock Mode' : 
-                    'Ask questions about your database - all credentials sent with each query'
-                  }
-                </CardDescription>
-              </CardHeader>
-              
-              <CardContent className="flex-1 flex flex-col p-0">
-                {/* Messages Area */}
-                <ScrollArea className="flex-1 p-4">
-                  {messages.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center h-full text-center">
-                      <div className="w-20 h-20 bg-gradient-to-r from-green-500/20 to-emerald-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
-                        <Database className="w-10 h-10 text-green-400" />
-                      </div>
-                      <h3 className="text-lg font-medium text-white mb-2">
-                        Start querying your database
-                      </h3>
-                      <p className="text-sm text-indigo-300/60 max-w-md mb-4">
-                        {mockMode 
-                          ? 'Ask questions about your database schema, data, or run queries using natural language.'
-                          : 'Configure your database credentials and start asking questions. All credentials are sent with each query.'
-                        }
-                      </p>
-                      {mockMode && (
-                        <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-lg max-w-md">
-                          <p className="text-xs text-blue-300 mb-2">
-                            💡 <strong>Mock Mode Examples:</strong>
-                          </p>
-                          <div className="text-xs text-blue-300/70 space-y-1">
-                            <p>• "Show me all tables"</p>
-                            <p>• "How many users do we have?"</p>
-                            <p>• "What are our top-selling products?"</p>
-                            <p>• "Find recent orders"</p>
-                          </div>
-                        </div>
-                      )}
-                      {!mockMode && (
-                        <div className="p-3 bg-orange-500/10 border border-orange-500/20 rounded-lg max-w-md">
-                          <p className="text-xs text-orange-300">
-                            ⚡ <strong>Direct Query Mode:</strong> No connection needed! Just fill in your database details and start asking questions.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {messages.map((message) => (
-                        <div
-                          key={message.id}
-                          className={`flex ${message.type === 'user' ? 'justify-end' : 'justify-start'}`}
-                        >
-                          <div
-                            className={`max-w-[80%] rounded-2xl p-3 ${
-                              message.type === 'user'
-                                ? 'bg-gradient-to-r from-green-600 to-emerald-600 text-white'
-                                : 'bg-white/10 border border-white/10 text-indigo-100'
-                            }`}
-                          >
-                            <div className="whitespace-pre-wrap text-sm">
-                              {message.content}
-                            </div>
-                            <div className={`text-xs mt-1 ${
-                              message.type === 'user' ? 'text-green-200/60' : 'text-indigo-300/40'
-                            }`}>
-                              {new Date(message.timestamp).toLocaleTimeString()}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                      <div ref={chatEndRef} />
-                    </div>
-                  )}
-                </ScrollArea>
-
-                {/* Input Area */}
-                <div className="border-t border-white/10 bg-gradient-to-r from-black/40 via-green-950/20 to-black/40 p-4">
-                  <div className="flex gap-2">
-                    <Textarea
-                      placeholder={
-                        mockMode 
-                          ? "Ask about your database... (e.g., 'Show me all tables', 'How many users do we have?')"
-                          : "Ask about your database... (e.g., 'Show me all tables', 'What users are in the database?')"
-                      }
-                      value={currentQuery}
-                      onChange={(e) => setCurrentQuery(e.target.value)}
-                      className="flex-1 min-h-[60px] resize-none bg-white/5 border-white/20 text-white placeholder:text-white/40 focus:border-green-500/50 focus:ring-green-500/30"
-                      onKeyPress={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault()
-                          handleSendMessage()
-                        }
-                      }}
-                      disabled={isLoading}
+                <div className="grid grid-cols-[1fr_84px] gap-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mysql_db" className="text-xs text-zinc-300">
+                      Database
+                    </Label>
+                    <Input
+                      id="mysql_db"
+                      value={dbConfig.mysql_db}
+                      onChange={(e) => handleConfigChange('mysql_db', e.target.value)}
+                      placeholder="test"
+                      className="h-9 border-white/[0.1] bg-[#09090b] text-xs text-white placeholder:text-zinc-600"
                     />
-                    <Button
-                      onClick={handleSendMessage}
-                      disabled={isLoading || !currentQuery.trim()}
-                      className="self-end bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white shadow-lg shadow-green-500/30"
-                    >
-                      {isLoading ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Send className="h-4 w-4" />
-                      )}
-                    </Button>
                   </div>
-                  {!mockMode && (!dbConfig.mysql_host || !dbConfig.mysql_user || !dbConfig.mysql_password || !dbConfig.mysql_db) && (
-                    <p className="text-xs text-orange-300/70 mt-2">
-                      ⚠️ Please fill in all database credentials before sending queries
-                    </p>
-                  )}
+                  <div className="space-y-1.5">
+                    <Label htmlFor="mysql_port" className="text-xs text-zinc-300">
+                      Port
+                    </Label>
+                    <Input
+                      id="mysql_port"
+                      value={dbConfig.mysql_port}
+                      onChange={(e) => handleConfigChange('mysql_port', e.target.value)}
+                      placeholder="3306"
+                      className="h-9 border-white/[0.1] bg-[#09090b] font-mono text-xs text-white placeholder:text-zinc-600"
+                    />
+                  </div>
                 </div>
-              </CardContent>
-            </Card>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="mysql_user" className="text-xs text-zinc-300">
+                    Username
+                  </Label>
+                  <Input
+                    id="mysql_user"
+                    value={dbConfig.mysql_user}
+                    onChange={(e) => handleConfigChange('mysql_user', e.target.value)}
+                    placeholder="readonly_user"
+                    className="h-9 border-white/[0.1] bg-[#09090b] text-xs text-white placeholder:text-zinc-600"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="mysql_password" className="text-xs text-zinc-300">
+                    Password
+                  </Label>
+                  <div className="relative">
+                    <Input
+                      id="mysql_password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={dbConfig.mysql_password}
+                      onChange={(e) => handleConfigChange('mysql_password', e.target.value)}
+                      placeholder="••••••••"
+                      className="h-9 border-white/[0.1] bg-[#09090b] pr-9 text-xs text-white placeholder:text-zinc-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((s) => !s)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                    >
+                      {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <Button
+                  variant="outline"
+                  onClick={testConnection}
+                  disabled={isLoading || !configComplete}
+                  className="h-9 w-full border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  <Plug className="mr-1.5 h-3.5 w-3.5" />
+                  Test Connection
+                </Button>
+              </div>
+            )}
+
+            {notice && (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{notice}</span>
+              </div>
+            )}
+
+            {error && (
+              <div className="flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-500/10 p-3 text-xs text-red-300">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Chat Stream */}
+        <div className="flex min-h-[420px] flex-1 flex-col lg:min-h-0">
+          <div className="flex-1 overflow-y-auto px-4 py-6 lg:px-6">
+            <div className="mx-auto flex min-h-full max-w-3xl flex-col">
+              {messages.length === 0 ? (
+                <div className="my-auto py-10 text-center">
+                  <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-500/20 bg-emerald-500/10">
+                    <Database className="h-5 w-5 text-emerald-400" />
+                  </div>
+                  <h2 className="text-lg font-semibold text-white">Query your database in plain English</h2>
+                  <p className="mx-auto mt-1.5 max-w-md text-sm text-zinc-400">
+                    {mockMode
+                      ? 'Pick an example query below to explore the simulated schema.'
+                      : 'Enter your MySQL credentials on the left and ask about tables, counts, or summaries.'}
+                  </p>
+                  <div className="mx-auto mt-6 grid max-w-lg grid-cols-1 gap-2 sm:grid-cols-2">
+                    {EXAMPLE_QUERIES.map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => handleSendMessage(q)}
+                        className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3.5 py-2.5 text-left text-xs text-zinc-300 transition-colors hover:border-emerald-500/35 hover:bg-white/[0.05] hover:text-white"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-6 pb-4">
+                  {messages.map((msg) =>
+                    msg.type === 'user' ? (
+                      <div key={msg.id} className="flex justify-end">
+                        <div className="max-w-[85%] rounded-2xl rounded-tr-sm border border-emerald-500/25 bg-emerald-600/20 px-4 py-2.5 text-sm text-zinc-100">
+                          <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div key={msg.id} className="flex items-start gap-3">
+                        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/20 bg-emerald-500/10">
+                          <Database className="h-3.5 w-3.5 text-emerald-400" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <MarkdownText content={msg.content} />
+                          <p className="mt-1 text-[10px] text-zinc-600">
+                            {new Date(msg.timestamp).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </p>
+                        </div>
+                      </div>
+                    )
+                  )}
+                  {isLoading && (
+                    <div className="flex items-center gap-2 text-xs text-zinc-400">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                      Running read-only query...
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="shrink-0 border-t border-white/[0.06] bg-[#09090b]/90 px-4 py-3.5 lg:px-6">
+            <div className="mx-auto max-w-3xl">
+              <div className="flex items-end gap-2 rounded-2xl border border-white/[0.1] bg-[#111114] p-2 focus-within:border-emerald-500/50">
+                <Textarea
+                  value={currentQuery}
+                  onChange={(e) => setCurrentQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      handleSendMessage()
+                    }
+                  }}
+                  rows={1}
+                  placeholder="Ask about your tables, row counts, or trends..."
+                  className="max-h-36 min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2.5 py-2 text-sm text-white shadow-none placeholder:text-zinc-500 focus-visible:ring-0"
+                />
+                <Button
+                  size="icon"
+                  onClick={() => handleSendMessage()}
+                  disabled={isLoading || !currentQuery.trim()}
+                  className="h-8 w-8 shrink-0 rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 disabled:bg-white/[0.08] disabled:text-zinc-500"
+                >
+                  {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+                </Button>
+              </div>
+            </div>
           </div>
         </div>
-
-        {/* Error Alert */}
-        {error && (
-          <Alert className="mt-6 border-red-500/30 bg-red-500/10">
-            <AlertCircle className="h-4 w-4 text-red-400" />
-            <AlertDescription className="text-red-300">
-              {error}
-            </AlertDescription>
-          </Alert>
-        )}
       </div>
-    </div>
+    </AppShell>
   )
 }

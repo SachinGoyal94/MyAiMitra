@@ -1,0 +1,15 @@
+# What the Summarizer imports, nothing more. Versions live in ../../../constraints.in. Regenerate the lock: python scripts/update_locks.py
+# web service
+fastapi
+uvicorn
+gunicorn
+pydantic
+python-dotenv
+# models
+langchain-core
+langchain-google-genai
+# sources
+requests
+beautifulsoup4
+youtube-transcript-api
+-c ../../../constraints.in

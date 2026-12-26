@@ -1,0 +1,14 @@
+# What Database Speaks imports, nothing more. Versions live in ../../constraints.in. Regenerate the lock: python scripts/update_locks.py
+# web service
+fastapi
+uvicorn
+gunicorn
+pydantic
+python-dotenv
+# the visitor's database
+sqlalchemy
+mysql-connector-python
+# models
+langchain-community
+langchain-google-genai
+-c ../../constraints.in

@@ -1,34 +1,15 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
 import { BACKEND_URLS } from '@/config/backend_urls'
-
-
+import { authHeaders, callBackend } from '@/lib/backend'
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: Promise<{ userId: string, personaId: string }> }
+  { params }: { params: Promise<{ userId: string; personaId: string }> }
 ) {
-  try {
-    const { userId, personaId } = await params
-
-    // Forward the request to the external backend
-    const response = await fetch(`${BACKEND_URLS.PERSONA_FLOW}/history/${userId}/${personaId}`)
-
-    if (response.ok) {
-      const data = await response.json()
-      return NextResponse.json(data)
-    } else {
-      const errorData = await response.json().catch(() => ({}))
-      console.error('Backend error:', errorData)
-      return NextResponse.json(
-        { error: errorData.detail || errorData.error || `Failed to get history (${response.status})` },
-        { status: response.status }
-      )
-    }
-  } catch (error: any) {
-    console.error('Error getting chat history:', error)
-    return NextResponse.json(
-      { error: error.message || 'Failed to get chat history. Backend may be unavailable.' },
-      { status: 503 }
-    )
-  }
+  const { userId, personaId } = await params
+  return callBackend(
+    `${BACKEND_URLS.PERSONA_FLOW}/history/${encodeURIComponent(userId)}/${encodeURIComponent(personaId)}`,
+    { method: 'GET', headers: authHeaders(request) },
+    'Failed to get history.'
+  )
 }

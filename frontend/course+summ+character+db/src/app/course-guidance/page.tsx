@@ -1,29 +1,45 @@
 'use client'
 
-import React, { useState } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import React, { useState, useEffect } from 'react'
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  Copy,
+  Download,
+  FileText,
+  GraduationCap,
+  HelpCircle,
+  Loader2,
+  Sparkles,
+  Target,
+  Wifi,
+  WifiOff,
+} from 'lucide-react'
+import { BACKEND_URLS } from '@/config/backend_urls'
+import AppShell from '@/components/AppShell'
+import MarkdownText from '@/components/MarkdownText'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { ScrollArea } from '@/components/ui/scroll-area'
-import { Separator } from '@/components/ui/separator'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Loader2, BookOpen, Target, FileText, HelpCircle, GraduationCap, TrendingUp, Award, Lightbulb, Bot, Wifi, WifiOff, Download, Copy, Check } from 'lucide-react'
-import { useRouter } from 'next/navigation'
-import AuroraBackground from '@/components/ui/AuroraBackground'
-import { BACKEND_URLS } from '@/config/backend_urls'
 
 interface CourseData {
   course: string
   skills_analysis: string
   content: string
   quiz: string
+  complete?: boolean
 }
 
+const SAMPLE_TOPICS = [
+  'System Design',
+  'Full-Stack TypeScript',
+  'Applied Machine Learning',
+  'SQL & Database Internals',
+]
+
 export default function CourseGuidancePage() {
-  const router = useRouter()
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [courseData, setCourseData] = useState<CourseData | null>(null)
@@ -31,538 +47,342 @@ export default function CourseGuidancePage() {
   const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'offline'>('checking')
   const [copied, setCopied] = useState(false)
   const [progress, setProgress] = useState(0)
-  
-  // Form state
   const [courseName, setCourseName] = useState('')
 
   const API_BASE = BACKEND_URLS.COURSE_GUIDANCE
 
-  // Check backend status on component mount
-  React.useEffect(() => {
-    const checkBackendStatus = async () => {
-      try {
-        const testResponse = await fetch(`${API_BASE}/generate/course`, {
-          method: 'POST',
-          headers: {
-            'Accept': 'application/json',
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ course: 'test' }),
-          signal: AbortSignal.timeout(3000)
-        })
-        setBackendStatus('online')
-      } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') {
-          setBackendStatus('online')
-        } else {
-          setBackendStatus('online')
-        }
-      }
-    }
-
-    checkBackendStatus()
-  }, [])
-
-  // Simulate progress bar during loading
-  React.useEffect(() => {
-    if (!isLoading) return
-    
-    const interval = setInterval(() => {
-      setProgress(prev => {
-        if (prev < 90) {
-          return prev + Math.random() * 15
-        }
-        return prev
-      })
-    }, 500)
-    
-    return () => clearInterval(interval)
-  }, [isLoading])
-
-  const generateCourse = async () => {
-    if (!courseName.trim()) {
-      setError('Please enter a course name')
+  useEffect(() => {
+    if (!API_BASE) {
+      setBackendStatus('offline')
       return
     }
+    const check = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/health`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(3000),
+        })
+        setBackendStatus(res.ok ? 'online' : 'offline')
+      } catch (err) {
+        const timedOut = err instanceof Error && err.name === 'AbortError'
+        setBackendStatus(timedOut ? 'online' : 'offline')
+      }
+    }
+    check()
+  }, [API_BASE])
+
+  useEffect(() => {
+    if (!isLoading) return
+    const timer = setInterval(() => {
+      setProgress((prev) => (prev < 92 ? prev + Math.random() * 8 : prev))
+    }, 600)
+    return () => clearInterval(timer)
+  }, [isLoading])
+
+  const generateCourse = async (topicOverride?: string) => {
+    const topic = (topicOverride ?? courseName).trim()
+    if (!topic || isLoading) return
+    if (topicOverride) setCourseName(topicOverride)
 
     setIsLoading(true)
-    setProgress(0)
+    setProgress(8)
     setError(null)
 
     try {
-      let data: any
-
+      let data: Partial<CourseData>
       if (mockMode) {
-        // Mock response for demo
-        await new Promise(resolve => setTimeout(resolve, 2000))
-        setProgress(100)
+        await new Promise((resolve) => setTimeout(resolve, 900))
         data = {
-          course: `Course: ${courseName.trim()}\n\nA comprehensive course covering fundamental concepts and advanced techniques. This course is designed for beginners and progresses to advanced topics.\n\nDuration: 1 month\nLevel: Beginner to Advanced\n\nTopics:\n- Introduction to ${courseName.trim()}\n- Core Concepts and Principles\n- Advanced Techniques and Best Practices\n- Practical Applications and Projects`,
-          
-          skills_analysis: `Skills Analysis for ${courseName.trim()}:\n\nCurrent Skills:\n- Basic understanding of the subject\n- Fundamental knowledge\n- Enthusiasm to learn\n\nRequired Skills:\n- Technical proficiency\n- Problem-solving abilities\n- Best practices understanding\n- Real-world application skills\n\nSkill Gaps:\n- Advanced techniques knowledge\n- Practical experience\n- Industry best practices\n\nRecommendations:\n- Practice regularly with exercises\n- Build personal projects\n- Study official documentation\n- Join community forums and discussions`,
-          
-          content: `Course Content for ${courseName.trim()}:\n\nModule 1: Introduction\n- Overview and Setup\n- Basic Concepts and Terminology\n- Environment Configuration\n- First Steps and Simple Examples\n\nModule 2: Core Concepts\n- Fundamental Principles\n- Key Features and Capabilities\n- Common Patterns and Approaches\n- Best Practices from Day One\n\nModule 3: Advanced Topics\n- Complex Techniques and Methods\n- Performance Optimization\n- Security Considerations\n- Scalability and Architecture\n\nModule 4: Practical Applications\n- Real-world Project Development\n- Case Studies and Examples\n- Troubleshooting and Debugging\n- Deployment and Maintenance\n\nResources:\n- Comprehensive documentation\n- Video tutorials and walkthroughs\n- Practice exercises and solutions\n- Community support and forums`,
-          
-          quiz: `Quiz for ${courseName.trim()}:\n\nQuestion 1: What is the primary purpose of ${courseName.trim()}?\nA) To provide entertainment\nB) To solve specific problems or achieve goals\nC) To complicate simple tasks\nD) To replace human workers entirely\n\nCorrect Answer: B\nExplanation: ${courseName.trim()} is primarily designed to solve specific problems and achieve particular goals efficiently and effectively.\n\nQuestion 2: Which skill is most important for mastering ${courseName.trim()}?\nA) Natural talent only\nB) Consistent practice and learning\nC) Expensive tools only\nD) Working in isolation\n\nCorrect Answer: B\nExplanation: Consistent practice and continuous learning are the keys to mastering any technical skill or subject.\n\nQuestion 3: What is the best approach to learning ${courseName.trim()}?\nA) Reading only theory\nB) Theory combined with practical application\nC) Watching videos only\nD) Memorizing everything at once\n\nCorrect Answer: B\nExplanation: The most effective learning approach combines theoretical knowledge with hands-on practical application.`
+          course: topic,
+          skills_analysis: `## Skills Roadmap: ${topic}\n\n### Foundation\n- Core terminology, mental models, and environment setup\n- Reading official docs and debugging systematically\n\n### Job-Ready\n- Designing clean, testable workflows around **${topic}**\n- Measuring performance, reliability, and edge cases\n\n### Advanced\n- Trade-off analysis across scale, latency, and cost\n- Leading architecture reviews and mentoring peers`,
+          content: `## Curriculum Modules\n\n### Module 1 — Foundations\n- Core principles with concrete examples\n- Hands-on starter exercise\n\n### Module 2 — Practical Patterns\n- Combining core concepts in a realistic project\n- Common failure modes and how to avoid them\n\n### Module 3 — Production Craft\n- Testing, observability, and security basics\n- Deployment checklist and portfolio capstone`,
+          quiz: `## Self-Check Quiz\n\n1. **What is the most effective way to retain ${topic}?**\n   - A) Reading theory only\n   - B) Combining concepts with hands-on projects\n   - C) Memorizing definitions\n   - **Answer:** B\n\n2. **What should come before optimizing a solution?**\n   - A) Rewriting in a new language\n   - B) Measuring the actual bottleneck\n   - C) Adding caching everywhere\n   - **Answer:** B`,
+          complete: true,
         }
       } else {
         const controller = new AbortController()
-        const timeoutId = setTimeout(() => controller.abort(), 600000) // 10 minutes timeout
-
+        const timeoutId = setTimeout(() => controller.abort(), 600000)
         try {
           const response = await fetch(`${API_BASE}/generate/course`, {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              course: courseName.trim()
-            }),
-            signal: controller.signal
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ course: topic }),
+            signal: controller.signal,
           })
-
           clearTimeout(timeoutId)
-          setProgress(90)
-
-          if (response.status === 422) {
-            const errorData = await response.json()
-            throw new Error(`API validation failed: ${JSON.stringify(errorData.detail)}`)
-          }
-
           if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`)
+            const errorData = await response.json().catch(() => ({}))
+            throw new Error(
+              (typeof errorData.detail === 'string' && errorData.detail) ||
+                `HTTP ${response.status}: ${response.statusText}`
+            )
           }
-
           data = await response.json()
-          setProgress(100)
-        } catch (fetchError) {
+        } catch (err) {
           clearTimeout(timeoutId)
-          throw fetchError
+          throw err
         }
       }
-      
-      const parsedData: CourseData = {
-        course: data.course || '',
+
+      setProgress(100)
+      setCourseData({
+        course: data.course || topic,
         skills_analysis: data.skills_analysis || '',
         content: data.content || '',
-        quiz: data.quiz || ''
-      }
-      
-      setCourseData(parsedData)
-      setProgress(100)
+        quiz: data.quiz || '',
+        complete: data.complete,
+      })
     } catch (err) {
-      let errorMessage = 'Failed to generate course'
-      
-      if (err instanceof Error) {
-        if (err.name === 'AbortError') {
-          errorMessage = 'Request timed out after 10 minutes. The AI course generation is taking longer than expected. Please try again or use Mock Mode for instant results.'
-        } else if (err.message.includes('Failed to fetch')) {
-          errorMessage = 'Backend server is not responding. The service may be temporarily unavailable.'
-        } else if (err.message.includes('API validation failed')) {
-          errorMessage = 'API expects different data format. Use Mock Mode to test the interface.'
-        } else {
-          errorMessage = err.message
-        }
+      if (err instanceof Error && err.name === 'AbortError') {
+        setError('Generation timed out after 10 minutes. Try a narrower topic or Demo mode.')
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to generate course.')
       }
-      
-      setError(`${errorMessage}. Please try again or use Mock Mode.`)
     } finally {
       setIsLoading(false)
       setProgress(0)
     }
   }
 
-  const downloadCourseAsText = () => {
+  const combinedMarkdown = courseData
+    ? `# ${courseData.course}\n\n## Skills Analysis\n\n${courseData.skills_analysis}\n\n## Course Content\n\n${courseData.content}\n\n## Quiz\n\n${courseData.quiz}`
+    : ''
+
+  const handleDownload = () => {
     if (!courseData) return
-
-    const content = `
-=== ${courseData.course.split('\n')[0]} ===
-
-COURSE OVERVIEW
-${courseData.course}
-
----
-
-SKILLS ANALYSIS
-${courseData.skills_analysis}
-
----
-
-COURSE CONTENT
-${courseData.content}
-
----
-
-QUIZ
-${courseData.quiz}
-    `.trim()
-
-    const element = document.createElement('a')
-    const file = new Blob([content], { type: 'text/plain' })
-    element.href = URL.createObjectURL(file)
-    element.download = `${courseName.replace(/\s+/g, '_')}_course.txt`
-    document.body.appendChild(element)
-    element.click()
-    document.body.removeChild(element)
+    const blob = new Blob([combinedMarkdown], { type: 'text/markdown' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${courseName.trim().replace(/\s+/g, '_') || 'course'}.md`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
   }
 
-  const copyToClipboard = async () => {
-    if (!courseData) return
-
-    const content = `
-COURSE: ${courseData.course}
-
-SKILLS: ${courseData.skills_analysis}
-
-CONTENT: ${courseData.content}
-
-QUIZ: ${courseData.quiz}
-    `.trim()
-
+  const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(content)
+      await navigator.clipboard.writeText(combinedMarkdown)
       setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch (err) {
-      setError('Failed to copy to clipboard')
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setError('Failed to copy to clipboard.')
     }
   }
 
+  const statusBadge = mockMode ? (
+    <Badge className="border-amber-500/25 bg-amber-500/10 text-[11px] text-amber-300 hover:bg-amber-500/10">
+      Demo
+    </Badge>
+  ) : backendStatus === 'online' ? (
+    <Badge className="gap-1 border-emerald-500/25 bg-emerald-500/10 text-[11px] text-emerald-300 hover:bg-emerald-500/10">
+      <Wifi className="h-3 w-3" />
+      Online
+    </Badge>
+  ) : backendStatus === 'checking' ? (
+    <Badge className="gap-1 border-white/[0.1] bg-white/[0.04] text-[11px] text-zinc-400 hover:bg-white/[0.04]">
+      <Loader2 className="h-3 w-3 animate-spin" />
+      Checking
+    </Badge>
+  ) : (
+    <Badge className="gap-1 border-red-500/25 bg-red-500/10 text-[11px] text-red-300 hover:bg-red-500/10">
+      <WifiOff className="h-3 w-3" />
+      Offline
+    </Badge>
+  )
+
   return (
-    <div className="min-h-screen relative overflow-hidden text-white">
-      <AuroraBackground />
-
-      <style jsx>{`
-        @keyframes float {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-10px); }
-        }
-        @keyframes slide-up {
-          from { 
-            opacity: 0;
-            transform: translateY(20px);
-          }
-          to { 
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-        @keyframes progress-fill {
-          0% { width: 0%; }
-        }
-        .float-animation {
-          animation: float 4s ease-in-out infinite;
-        }
-        .slide-up {
-          animation: slide-up 0.6s ease-out;
-        }
-        .progress-bar {
-          animation: progress-fill 0.3s ease-out;
-        }
-      `}</style>
-
-      <div className="max-w-7xl mx-auto p-4 relative z-10">
-        {/* Header */}
-        <div className="text-center mb-8 slide-up">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-gradient-to-br from-blue-500 to-cyan-500 rounded-2xl mb-4 shadow-[0_0_30px_rgba(59,130,246,0.4)] float-animation">
-            <GraduationCap className="w-8 h-8 text-white" />
-          </div>
-          <h1 className="text-4xl font-bold bg-gradient-to-r from-blue-200 via-cyan-200 to-indigo-200 bg-clip-text text-transparent mb-2">
-            Course Guidance Tool
-          </h1>
-          <p className="text-lg text-indigo-300/70">
-            Generate personalized courses with skills analysis, content, and quizzes
-          </p>
-          <Button 
-            variant="outline" 
-            onClick={() => router.push('/')}
-            className="mt-4 border-white/20 text-white/70 bg-white/5 hover:bg-white/10"
-          >
-            ← Back to Home
-          </Button>
-        </div>
-
-        {/* Input Form */}
-        <Card className="mb-8 shadow-2xl border border-white/10 bg-black/50 backdrop-blur-xl rounded-2xl slide-up">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-white">
-              <Lightbulb className="w-5 h-5 text-yellow-400" />
-              Course Generator
-            </CardTitle>
-            <CardDescription className="text-indigo-300/60">
-              Enter a course name to generate a complete learning path. 
-              {mockMode ? (
-                <span className="text-green-400 font-medium"> Mock Mode: Instant demo data for testing.</span>
-              ) : (
-                <span> Course generation takes 3-15 minutes as AI creates comprehensive content.</span>
-              )}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="courseName" className="text-indigo-200">Course Name *</Label>
-              <Input
-                id="courseName"
-                placeholder="e.g., Web Development, Data Science, Machine Learning"
-                value={courseName}
-                onChange={(e) => setCourseName(e.target.value)}
-                className="bg-white/5 border-white/20 text-white placeholder:text-white/40 focus:border-blue-500 focus:ring-blue-500 text-lg h-12"
-                onKeyPress={(e) => {
-                  if (e.key === 'Enter') {
-                    generateCourse()
-                  }
-                }}
-                disabled={isLoading}
-              />
-            </div>
-            
-            {/* Mock Mode Toggle */}
-            <div className="flex items-center justify-between p-3 bg-white/5 border border-white/10 rounded-lg">
-              <div className="flex items-center gap-2">
-                <Bot className="w-4 h-4 text-indigo-300" />
-                <span className="text-sm text-indigo-200/80">
-                  {mockMode ? 'Mock Mode Active' : 'Live API Mode'}
-                </span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setMockMode(!mockMode)}
-                disabled={isLoading}
-                className={`text-xs ${mockMode ? 'bg-green-500/20 border-green-500/30 text-green-300' : 'bg-white/5 border-white/20 text-indigo-200/70'}`}
-              >
-                {mockMode ? '✓ Mock' : 'Live API'}
-              </Button>
-            </div>
-
-            {/* Backend Status */}
-            {!mockMode && (
-              <div className="flex items-center justify-between p-3 bg-white/5 border border-white/10 rounded-lg">
-                <div className="flex items-center gap-2">
-                  {backendStatus === 'checking' ? (
-                    <Loader2 className="w-4 h-4 text-indigo-300 animate-spin" />
-                  ) : backendStatus === 'online' ? (
-                    <Wifi className="w-4 h-4 text-green-400" />
-                  ) : (
-                    <WifiOff className="w-4 h-4 text-red-400" />
-                  )}
-                  <span className="text-sm text-indigo-200/80">
-                    Backend Status: 
-                    <span className={`ml-1 font-medium ${
-                      backendStatus === 'checking' ? 'text-indigo-300' :
-                      backendStatus === 'online' ? 'text-green-400' : 'text-red-400'
-                    }`}>
-                      {backendStatus === 'checking' ? ' Checking...' :
-                       backendStatus === 'online' ? ' Online' : ' Offline'}
-                    </span>
-                  </span>
-                </div>
-                {backendStatus === 'offline' && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setMockMode(true)}
-                    className="text-xs bg-green-500/20 border-green-500/30 text-green-300 hover:bg-green-500/30"
-                  >
-                    Use Mock Mode
-                  </Button>
-                )}
-              </div>
-            )}
-
-            {/* Progress Bar */}
-            {isLoading && (
-              <div className="space-y-2">
-                <div className="flex justify-between items-center">
-                  <span className="text-sm font-medium text-indigo-200">Generating course...</span>
-                  <span className="text-xs text-indigo-300/60">{Math.round(progress)}%</span>
-                </div>
-                <div className="w-full bg-white/10 rounded-full h-3 overflow-hidden">
-                  <div 
-                    className="bg-gradient-to-r from-blue-500 to-cyan-500 h-full rounded-full progress-bar transition-all duration-300"
-                    style={{ width: `${progress}%` }}
-                  ></div>
-                </div>
-              </div>
-            )}
-            
-            <Button 
-              onClick={generateCourse} 
+    <AppShell
+      title="Course Guidance"
+      subtitle="Skills roadmap, structured syllabus, and quiz generator"
+      badge={statusBadge}
+      actions={
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setMockMode((m) => !m)}
+          disabled={isLoading}
+          className={`h-8 text-xs ${
+            mockMode
+              ? 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+              : 'border-white/[0.1] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.07]'
+          }`}
+        >
+          {mockMode ? 'Switch to Live' : 'Use Demo Mode'}
+        </Button>
+      }
+    >
+      <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 lg:px-8 lg:py-8">
+        {/* Input Workbench */}
+        <section className="rounded-2xl border border-white/[0.08] bg-[#111114] p-5 lg:p-6">
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <Input
+              value={courseName}
+              onChange={(e) => setCourseName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && generateCourse()}
+              disabled={isLoading}
+              placeholder="Enter any subject — e.g., Distributed Systems, Next.js, Data Science"
+              className="h-11 flex-1 border-white/[0.1] bg-[#09090b] text-sm text-white placeholder:text-zinc-500 focus-visible:border-indigo-500"
+            />
+            <Button
+              onClick={() => generateCourse()}
               disabled={isLoading || !courseName.trim()}
-              className="w-full bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:via-indigo-500 hover:to-purple-500 text-white font-medium shadow-lg shadow-indigo-500/30 transition-all duration-300 hover:scale-[1.02] hover:shadow-xl h-12 text-lg disabled:opacity-50 disabled:cursor-not-allowed"
+              className="h-11 shrink-0 bg-indigo-600 px-6 text-white hover:bg-indigo-500"
             >
               {isLoading ? (
                 <>
-                  <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                  {mockMode ? 'Generating Demo...' : 'Generating Course... (3-15 min)'}
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Generating...
                 </>
               ) : (
                 <>
-                  <BookOpen className="mr-2 h-5 w-5" />
-                  {mockMode ? 'Generate Demo Course' : 'Generate Course'}
+                  <Sparkles className="mr-2 h-4 w-4" />
+                  Generate Course
                 </>
               )}
             </Button>
-          </CardContent>
-        </Card>
+          </div>
 
-        {/* Error Alert */}
-        {error && (
-          <Alert className="mb-6 border-red-500/30 bg-red-500/10 slide-up">
-            <AlertDescription className="text-red-300">
-              {error}
-              {!mockMode && (
-                <div className="mt-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setMockMode(true)}
-                    className="text-xs bg-green-500/20 border-green-500/30 text-green-300 hover:bg-green-500/30"
-                  >
-                    🚀 Enable Mock Mode for Instant Testing
-                  </Button>
-                </div>
-              )}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {/* Results */}
-        {courseData && (
-          <div className="space-y-6 slide-up">
-            {/* Mock Mode Badge */}
-            {mockMode && (
-              <div className="flex items-center justify-center">
-                <Badge className="bg-green-500/20 text-green-300 border-green-500/30 px-3 py-1">
-                  🎭 Mock Mode - Demo Data
-                </Badge>
-              </div>
-            )}
-
-            {/* Export Buttons */}
-            <div className="flex gap-2 justify-end">
-              <Button
-                onClick={downloadCourseAsText}
-                variant="outline"
-                className="flex items-center gap-2 border-blue-500/30 text-blue-300 bg-blue-500/10 hover:bg-blue-500/20"
+          <div className="mt-3.5 flex flex-wrap items-center gap-2">
+            <span className="text-xs text-zinc-500">Try:</span>
+            {SAMPLE_TOPICS.map((topic) => (
+              <button
+                key={topic}
+                type="button"
+                onClick={() => setCourseName(topic)}
+                disabled={isLoading}
+                className="rounded-full border border-white/[0.08] bg-white/[0.02] px-3 py-1 text-xs text-zinc-400 transition-colors hover:border-white/[0.16] hover:text-zinc-100"
               >
-                <Download className="w-4 h-4" />
-                Download as Text
-              </Button>
+                {topic}
+              </button>
+            ))}
+          </div>
+
+          {!mockMode && backendStatus === 'offline' && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3.5 py-2.5 text-xs text-amber-200">
+              <span>
+                The Course Guidance backend appears offline or is still starting up. You can preview instant results in Demo Mode.
+              </span>
               <Button
-                onClick={copyToClipboard}
                 variant="outline"
-                className="flex items-center gap-2 border-purple-500/30 text-purple-300 bg-purple-500/10 hover:bg-purple-500/20"
+                size="sm"
+                onClick={() => setMockMode(true)}
+                className="h-7 border-amber-500/30 bg-amber-500/10 text-xs text-amber-200 hover:bg-amber-500/20"
               >
-                {copied ? (
-                  <>
-                    <Check className="w-4 h-4" />
-                    Copied!
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4" />
-                    Copy All
-                  </>
-                )}
+                Enable Demo
               </Button>
             </div>
-            
-            <Tabs defaultValue="course" className="w-full">
-              <TabsList className="grid w-full grid-cols-4 bg-white/5 border border-white/10 p-1 rounded-xl">
-                <TabsTrigger value="course" className="flex items-center gap-2 data-[state=active]:bg-white/10 data-[state=active]:text-white text-indigo-300/70">
-                  <BookOpen className="w-4 h-4" />
-                  Course
+          )}
+
+          {isLoading && (
+            <div className="mt-5 space-y-2">
+              <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span>
+                  {mockMode
+                    ? 'Building sample curriculum...'
+                    : progress < 35
+                      ? 'Step 1/3: Analyzing market skills...'
+                      : progress < 70
+                        ? 'Step 2/3: Drafting modules and projects...'
+                        : 'Step 3/3: Creating assessment quiz...'}
+                </span>
+                <span className="font-mono text-zinc-500">{Math.round(progress)}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                <div
+                  className="h-full rounded-full bg-indigo-500 transition-all duration-500"
+                  style={{ width: `${progress}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+        </section>
+
+        {/* Output */}
+        {courseData ? (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold text-white">{courseData.course}</h2>
+                {courseData.complete === false && (
+                  <p className="text-xs text-amber-400">
+                    Partial result returned — some sections timed out. Re-run to regenerate.
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleCopy}
+                  className="h-8 gap-1.5 border-white/[0.1] bg-white/[0.03] text-xs text-zinc-200 hover:bg-white/[0.07]"
+                >
+                  {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied ? 'Copied' : 'Copy Markdown'}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleDownload}
+                  className="h-8 gap-1.5 border-white/[0.1] bg-white/[0.03] text-xs text-zinc-200 hover:bg-white/[0.07]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download .md
+                </Button>
+              </div>
+            </div>
+
+            <Tabs defaultValue="skills" className="w-full">
+              <TabsList className="grid w-full grid-cols-3 border border-white/[0.08] bg-[#111114] p-1 sm:w-auto sm:inline-grid">
+                <TabsTrigger value="skills" className="gap-1.5 text-xs data-[state=active]:bg-white/[0.1] data-[state=active]:text-white">
+                  <Target className="h-3.5 w-3.5" />
+                  Skills Analysis
                 </TabsTrigger>
-                <TabsTrigger value="skills" className="flex items-center gap-2 data-[state=active]:bg-white/10 data-[state=active]:text-white text-indigo-300/70">
-                  <Target className="w-4 h-4" />
-                  Skills
+                <TabsTrigger value="content" className="gap-1.5 text-xs data-[state=active]:bg-white/[0.1] data-[state=active]:text-white">
+                  <FileText className="h-3.5 w-3.5" />
+                  Course Content
                 </TabsTrigger>
-                <TabsTrigger value="content" className="flex items-center gap-2 data-[state=active]:bg-white/10 data-[state=active]:text-white text-indigo-300/70">
-                  <FileText className="w-4 h-4" />
-                  Content
-                </TabsTrigger>
-                <TabsTrigger value="quiz" className="flex items-center gap-2 data-[state=active]:bg-white/10 data-[state=active]:text-white text-indigo-300/70">
-                  <HelpCircle className="w-4 h-4" />
+                <TabsTrigger value="quiz" className="gap-1.5 text-xs data-[state=active]:bg-white/[0.1] data-[state=active]:text-white">
+                  <HelpCircle className="h-3.5 w-3.5" />
                   Quiz
                 </TabsTrigger>
               </TabsList>
 
-              <TabsContent value="course" className="space-y-4">
-                <Card className="shadow-2xl border border-blue-500/20 bg-gradient-to-br from-blue-900/30 to-indigo-900/30 backdrop-blur-xl rounded-2xl">
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2 text-blue-300">
-                      <BookOpen className="w-5 h-5" />
-                      Course Overview
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <ScrollArea className="h-[400px] pr-4">
-                      <div className="whitespace-pre-wrap text-indigo-100/80">
-                        {courseData.course}
-                      </div>
-                    </ScrollArea>
-                  </CardContent>
-                </Card>
+              <TabsContent value="skills" className="mt-4 rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
+                <MarkdownText content={courseData.skills_analysis} />
               </TabsContent>
-
-              <TabsContent value="skills" className="space-y-4">
-                <Card className="shadow-2xl border border-green-500/20 bg-gradient-to-br from-green-900/30 to-emerald-900/30 backdrop-blur-xl rounded-2xl">
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2 text-green-300">
-                      <Target className="w-5 h-5" />
-                      Skills Analysis
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <ScrollArea className="h-[400px] pr-4">
-                      <div className="whitespace-pre-wrap text-indigo-100/80">
-                        {courseData.skills_analysis}
-                      </div>
-                    </ScrollArea>
-                  </CardContent>
-                </Card>
+              <TabsContent value="content" className="mt-4 rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
+                <MarkdownText content={courseData.content} />
               </TabsContent>
-
-              <TabsContent value="content" className="space-y-4">
-                <Card className="shadow-2xl border border-purple-500/20 bg-gradient-to-br from-purple-900/30 to-indigo-900/30 backdrop-blur-xl rounded-2xl">
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2 text-purple-300">
-                      <FileText className="w-5 h-5" />
-                      Course Content
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <ScrollArea className="h-[400px] pr-4">
-                      <div className="whitespace-pre-wrap text-indigo-100/80">
-                        {courseData.content}
-                      </div>
-                    </ScrollArea>
-                  </CardContent>
-                </Card>
-              </TabsContent>
-
-              <TabsContent value="quiz" className="space-y-4">
-                <Card className="shadow-2xl border border-cyan-500/20 bg-gradient-to-br from-cyan-900/30 to-blue-900/30 backdrop-blur-xl rounded-2xl">
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2 text-cyan-300">
-                      <HelpCircle className="w-5 h-5" />
-                      Course Quiz
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <ScrollArea className="h-[400px] pr-4">
-                      <div className="whitespace-pre-wrap text-indigo-100/80">
-                        {courseData.quiz}
-                      </div>
-                    </ScrollArea>
-                  </CardContent>
-                </Card>
+              <TabsContent value="quiz" className="mt-4 rounded-2xl border border-white/[0.08] bg-[#111114] p-6">
+                <MarkdownText content={courseData.quiz} />
               </TabsContent>
             </Tabs>
-          </div>
+          </section>
+        ) : (
+          <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {[
+              { icon: Target, title: 'Skills Analysis', desc: 'Foundation, job-ready, and advanced skills mapped to real demand.' },
+              { icon: BookOpen, title: 'Full Curriculum', desc: 'Progressive modules, hands-on projects, and curated references.' },
+              { icon: GraduationCap, title: 'Assessment Quiz', desc: 'Multi-level questions with answers and clear explanations.' },
+            ].map(({ icon: Icon, title, desc }) => (
+              <div key={title} className="rounded-2xl border border-white/[0.07] bg-[#111114]/60 p-5">
+                <Icon className="mb-3 h-4 w-4 text-sky-400" />
+                <h3 className="text-sm font-medium text-white">{title}</h3>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-500">{desc}</p>
+              </div>
+            ))}
+          </section>
         )}
       </div>
-    </div>
+    </AppShell>
   )
 }

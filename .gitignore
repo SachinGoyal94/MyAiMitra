@@ -9,7 +9,22 @@ env/
 .env.*
 *.env
 .envrc
+# ...but keep the documented template
+!.env.example
 
 .idea/
+.vscode/
 
 *.pyc
+
+# Python build, test and tool caches
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.cache/
+.coverage
+htmlcov/
+.venv-*/
+
+# Generated flowcharts (runtime output)
+Backend/flowchart_maker/mycode/generated_flowcharts/

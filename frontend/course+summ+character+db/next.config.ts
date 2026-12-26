@@ -2,7 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   typescript: {
-    ignoreBuildErrors: true,
+    // The project type-checks cleanly (npx tsc --noEmit), so a type error must fail the build.
+    ignoreBuildErrors: false,
   },
   reactStrictMode: true,
   experimental: {

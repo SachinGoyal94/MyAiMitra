@@ -1,469 +1,165 @@
 # 🚀 NexaGen - Next Generation AI Platform
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![Node.js 18+](https://img.shields.io/badge/node.js-18+-green.svg)](https://nodejs.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-orange.svg)](https://fastapi.tiangolo.com/)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)](https://www.python.org/downloads/)
+[![Node.js 20+](https://img.shields.io/badge/node.js-18.18%2B-green.svg)](https://nodejs.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.168-orange.svg)](https://fastapi.tiangolo.com/)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-black.svg)](https://nextjs.org/)
 
-A comprehensive AI-powered platform that brings together multiple intelligent tools and services in a unified, user-friendly interface. NexaGen empowers users with advanced AI capabilities including conversational chatbots, content summarization, course generation, database querying, flowchart creation, and more.
+Seven small FastAPI services behind one Next.js app: a chatbot with accounts and history,
+characters you can talk to, a summarizer and blog writer, a course generator, a natural-language
+SQL assistant, a flowchart maker and an image generator.
 
-## ✨ Key Features
+## What's inside
 
-### 🤖 AI Chatbot
-- Multi-model support (Gemini, Llama, Groq)
-- User authentication and session management
-- Chat history with persistent storage
-- Context-aware conversations with memory
+| Service | Folder | What it does | Model / provider | Keys it needs |
+| --- | --- | --- | --- | --- |
+| **Chatbot** | `Backend/Chatbot` | Accounts, login tokens, chat with history. `GET /models` lists its engines | Gemini, Groq, optional Ollama | `GEMINI_KEY`, `GROQ_KEY`, database |
+| **Persona Flow** | `Backend/Persona_Flow/backend` | Characters with their own personality and chat history | Gemini (CrewAI) | `GEMINI_KEY`, database |
+| **Summarizer** | `Backend/Summarizer/backend` | Summaries of web pages and YouTube videos, blog posts written from them | Gemini | `GEMINI_KEY`, optional `RAPIDAPI_KEY` |
+| **Course Guidance** | `Backend/course_gen/backend` | Skills analysis, course content and a 30-question quiz, researched on the web | Gemini (CrewAI), Tavily | `GEMINI_KEY`, optional `TAVILY_KEY` |
+| **Database Speaks** | `Backend/DB_Chat` | Questions about the visitor's own MySQL database, answered in plain language | Gemini | `GEMINI_KEY` |
+| **Flowchart Maker** | `Backend/flowchart_maker/mycode` | A flowchart page from a plain-language description | Gemini (CrewAI) | `GEMINI_KEY` |
+| **Image Generator** | `Backend/Image_Generator` | Pictures from a prompt | Bytez | `BYTEZ_API_KEY` |
+| **Frontend** | `frontend/course+summ+character+db` | The Next.js app that ties them together | — | backend URLs |
 
-### 📝 Content Summarizer
-- Summarize web pages and YouTube videos
-- AI-powered blog generation from summaries
-- Multi-language support
-- Export summaries and blogs
+Every service stands on its own: its own code, its own locked dependency list, its own tests,
+its own deployment. They share nothing but the `.env` file and the database (Chatbot and Persona Flow).
 
-### 🎭 Character Chat System
-- Create and interact with AI personas
-- Custom character creation with tones
-- Persistent character conversations
-- User management for personas
-
-### 📚 Course Generator
-- AI-driven course content creation
-- Comprehensive curriculum design with skills analysis
-- Market research and industry trends integration
-- Interactive quizzes and assessments (30 questions per course)
-- Learning pathway recommendations with career guidance
-- Multi-agent system using CrewAI for specialized content creation
-
-### 🗄️ Database Chat
-- Natural language database querying
-- SQL agent integration
-- Support for MySQL databases
-- Intelligent query generation
-
-### 📊 Flowchart Maker
-- Generate flowcharts from natural language
-- AI-powered logic visualization
-- Interactive flowchart display
-- Code-to-flowchart conversion
-
-### 🎨 Image Generator
-- AI-powered image generation
-- Integration with Bytez API
-- Custom prompt-based creation
-
-## 🛠️ Technology Stack
-
-### Backend
-- **FastAPI** - High-performance async web framework
-- **SQLAlchemy** - Database ORM
-- **LangChain** - LLM framework integration
-- **CrewAI** - Multi-agent AI orchestration
-- **Google Gemini** - Primary LLM provider
-- **Groq** - Alternative LLM provider
-
-### Frontend
-- **Next.js 15** - React framework with App Router
-- **TypeScript** - Type-safe JavaScript
-- **Tailwind CSS** - Utility-first CSS framework
-- **shadcn/ui** - Modern component library
-- **Prisma** - Database toolkit
-- **Socket.io** - Real-time communication
-
-### AI & ML
-- **LangChain** - LLM application framework
-- **CrewAI** - AI agent orchestration
-- **PyFlowchart** - Flowchart generation
-- **Bytez** - Image generation API
-
-## 🚀 Quick Start
-
-### Prerequisites
-- Python 3.8+
-- Node.js 18+
-- MySQL (for database features)
-- Git
-
-### Backend Setup
-
-1. **Clone the repository**
-```bash
-git clone <repository-url>
-cd NexaGen
+```mermaid
+flowchart LR
+    browser[Browser] --> next[Next.js app]
+    browser -->|direct, CORS| chatbot[Chatbot]
+    browser -->|direct, CORS| summ[Summarizer]
+    browser -->|direct, CORS| course[Course Guidance]
+    browser -->|direct, CORS| flow[Flowchart Maker]
+    next -->|/api/* proxies| persona[Persona Flow]
+    next -->|/api/database-chat| dbchat[Database Speaks]
+    chatbot --> appdb[(App database\nTiDB / MySQL)]
+    persona --> appdb
+    dbchat --> userdb[(Visitor's database\nread-only session)]
 ```
 
-2. **Install Python dependencies**
+## Requirements
+
+- Python **3.12 or 3.13** (Azure runs the Chatbot on 3.12; the HF Spaces run 3.13)
+- Node.js 18.18 or newer
+- a MySQL-compatible database with TLS for the app data (TiDB Cloud, for example)
+- [uv](https://docs.astral.sh/uv/), only to regenerate the dependency locks
+
+## Getting started
+
+### 1. Backend
+
 ```bash
+# one virtual environment for the whole repository (on D: if you prefer, as this keeps C: clean)
+python -m venv .venv
+.venv\Scripts\activate            # Linux/macOS: source .venv/bin/activate
+
+# everything the seven services and their tests need
 pip install -r requirements.txt
+
+# your keys, in ONE file at the root: every service reads it
+copy .env.example .env            # Linux/macOS: cp .env.example .env
 ```
 
-3. **Environment Configuration**
-Create a `.env` file in the root directory:
-```env
-# AI API Keys
-GEMINI_KEY=your_gemini_api_key
-GROQ_API_KEY=your_groq_api_key
-BYTEZ_API_KEY=your_bytez_api_key
-RAPIDAPI_KEY=your_rapidapi_key
+Fill in `.env` (at least `GEMINI_KEY` and `DATABASE_URL_ONLINE`), then start a service from its folder:
 
-# Database
-MYSQL_HOST=localhost
-MYSQL_USER=your_db_user
-MYSQL_PASSWORD=your_db_password
-MYSQL_DB=your_database
-
-# Security
-SECRET_KEY=your_secret_key
-```
-
-4. **Run Backend Services**
 ```bash
-# Chatbot Service
 cd Backend/Chatbot
-uvicorn main:app --host 0.0.0.0 --port 8000
-
-# Summarizer Service
-cd Backend/Summarizer/backend
-uvicorn main:app --host 0.0.0.0 --port 8001
-
-# Persona Flow Service
-cd Backend/Persona_Flow/backend
-uvicorn main:app --host 0.0.0.0 --port 8002
-
-# Flowchart Maker
-cd Backend/flowchart_maker/mycode
-uvicorn main:app --host 0.0.0.0 --port 8003
-
-# Course Generator Service
-cd Backend/course_gen/backend
-uvicorn main:app --host 0.0.0.0 --port 8004
-
-# Database Chat Service
-cd Backend/DB_Chat
-uvicorn main:app --host 0.0.0.0 --port 8005
-
-# Image_Generator Service
-cd Backend/Image\ Generator
-python image_generator.py
+uvicorn main:app --port 8000      # interactive API docs at http://127.0.0.1:8000/docs
 ```
 
-### Frontend Setup
+Local ports the services are documented with: Chatbot 8000, Persona Flow 8002, Summarizer 8003,
+Course Guidance 8004, Database Speaks 8005, Flowchart Maker 8006, Image Generator 8007.
 
-1. **Navigate to frontend directory**
+Without a key a service still starts: `/health` says what is missing and the endpoint that needs
+the key answers `503`.
+
+### 2. Frontend
+
 ```bash
 cd frontend/course+summ+character+db
-```
-
-2. **Install dependencies**
-```bash
 npm install
+copy .env.example .env.local      # the six NEXT_PUBLIC_*_URL variables: where each backend runs
+npm run dev                       # http://localhost:3000
 ```
 
-3. **Configure environment**
-Create `.env.local`:
-```env
-NEXTAUTH_SECRET=your_nextauth_secret
-NEXTAUTH_URL=http://localhost:3000
-DATABASE_URL=your_database_url
-```
+The `NEXT_PUBLIC_*` values are baked into the browser bundle at build time, so they must be set
+before `npm run build`.
 
-4. **Run development server**
+### 3. The app database
+
+Chatbot and Persona Flow create their tables on start-up (`users`, `chat_history`, `persona_flow`,
+`persona_messages`), so they can be deployed in any order. The connection must use TLS; the server
+certificate is verified automatically without a CA file. For TiDB Cloud the URL looks like
+`mysql+pymysql://USER:PASSWORD@HOST:4000/DATABASE`.
+
+## Environment variables
+
+`.env.example` documents every variable with its default. The short version:
+
+| Variable | Used by | Meaning |
+| --- | --- | --- |
+| `GEMINI_KEY` | all but Image Generator | Google AI Studio key |
+| `GROQ_KEY` | Chatbot | for the `openai/gpt-oss-*` engines (`GROQ_API_KEY` also accepted) |
+| `TAVILY_KEY` | Course Guidance | web search; without it the agents write from memory |
+| `RAPIDAPI_KEY` | Summarizer | transcript provider; without it transcripts come from YouTube directly |
+| `BYTEZ_API_KEY` | Image Generator | Bytez key |
+| `DATABASE_URL_ONLINE` | Chatbot, Persona Flow | `mysql+pymysql://...` URL of the app database |
+| `SECRET_KEY` | Chatbot, Persona Flow | signs login tokens; set a long random value in production |
+| `AUTH_REQUIRED` | Persona Flow | `true` = requests must carry the visitor's login token |
+| `CORS_ORIGINS` | all backends | `*` (default) or a comma-separated list of origins |
+| `LOG_LEVEL` | all | `INFO` by default |
+| `RATE_LIMIT` | most services | requests per minute per client address, `0` = off |
+
+## Tests, lint, dependencies
+
 ```bash
-npm run dev
+# every service has its own suite (no network, no model calls: an in-memory database and stand-ins)
+cd Backend/Chatbot && python -m pytest tests        # repeat per service folder
+
+ruff check . && ruff format --check .              # lint and formatting, from the repository root
 ```
 
-5. **Access the application**
-Open [http://localhost:3000](http://localhost:3000) in your browser
+Dependencies are pinned per service. `Backend/<service>/requirements.in` lists only what that
+service imports; the versions live once in `constraints.in`; `requirements.txt` is the generated
+lock (valid for Linux and Windows, Python 3.12 and 3.13) and is what the deployments install.
 
-## 📖 Usage Examples
-
-### AI Chatbot
-```python
-# Example API call to chatbot
-import requests
-
-response = requests.post("http://localhost:8000/ask", json={
-    "question": "Explain quantum computing",
-    "engine": "gemini-2.0-flash",
-    "use_history": True
-})
-```
-
-### Content Summarizer
-```python
-# Summarize a web page
-response = requests.get("http://localhost:8001/summarize/web", params={
-    "url": "https://example.com/article"
-})
-```
-
-### Character Chat
-```python
-# Create and chat with a character
-response = requests.post("http://localhost:8002/set_character/", data={
-    "username": "user123",
-    "mode": "auto",
-    "character_name": "Einstein",
-    "tone": "wise"
-})
-```
-
-### Course Generator
-```python
-# Generate a complete course
-response = requests.post("http://localhost:8004/generate/course", json={
-    "course": "Machine Learning"
-})
-```
-
-### Database Chat
-```python
-# Query database with natural language
-response = requests.post("http://localhost:8005/chat", json={
-    "query": "Show me all users who joined this month",
-    "mysql_host": "localhost",
-    "mysql_user": "root",
-    "mysql_password": "password",
-    "mysql_db": "mydatabase"
-})
-```
-
-### Flowchart Maker
-```python
-# Generate flowchart from natural language
-response = requests.post("http://localhost:8003/generate", json={
-    "query": "if user age > 18 then eligible else not eligible"
-})
-```
-
-## 🔧 API Documentation
-
-### 🤖 Chatbot API (`/Backend/Chatbot`)
-- `GET /` - Service health check
-- `POST /register` - User registration with username/password
-- `POST /token` - User authentication and JWT token generation
-- `POST /ask` - Send chat message with AI model selection
-- `GET /history` - Retrieve user's chat history
-- `GET /models` - List available AI models
-
-### 📝 Summarizer API (`/Backend/Summarizer/backend`)
-- `GET /` - Service health check
-- `GET /summarize/web` - Summarize web page content
-  - Parameters: `url` (required)
-- `GET /summarize/youtube` - Summarize YouTube video transcript
-  - Parameters: `url` (required), `lang` (optional, default: "en")
-- `GET /generate-blog/web` - Generate blog post from web summary
-  - Parameters: `url` (required), `summary` (optional)
-- `GET /generate-blog/youtube` - Generate blog post from YouTube summary
-  - Parameters: `url` (required), `lang` (optional), `summary` (optional)
-
-### 🎭 Persona Flow API (`/Backend/Persona_Flow/backend`)
-- `GET /health` - Service health check
-- `GET /get_user_id/{username}` - Get user ID by username
-- `POST /set_character/` - Create new AI character persona
-  - Form data: `username`, `mode` ("auto"/"custom"), `character_name`, `custom_prompt` (for custom mode), `tone`
-- `GET /user/{user_id}/characters` - List all characters for a user
-- `POST /chat/` - Chat with a specific character
-  - Form data: `user_id`, `persona_id`, `user_message`, `max_history` (optional)
-- `GET /history/{user_id}/{persona_id}` - Get chat history for a character
-- `DELETE /character/{persona_id}` - Delete a character and its messages
-  - Form data: `user_id`
-
-### 📚 Course Generator API (`/Backend/course_gen/backend`)
-- `GET /` - Service health check
-- `POST /generate/course` - Generate complete course curriculum
-  - Request body: `{"course": "Course Name"}`
-  - Returns: skills analysis, content, and quiz questions
-
-### 🗄️ Database Chat API (`/Backend/DB_Chat`)
-- `GET /` - Service health check
-- `POST /chat` - Natural language database queries
-  - Request body: `{"query": "natural language query", "mysql_host": "...", "mysql_user": "...", "mysql_password": "...", "mysql_db": "...", "mysql_port": "3306"}`
-
-### 📊 Flowchart Maker API (`/Backend/flowchart_maker/mycode`)
-- `GET /` - API information and available endpoints
-- `GET /health` - Service health check
-- `POST /generate` - Generate flowchart from natural language
-  - Request body: `{"query": "flowchart description"}`
-- `GET /flowchart/{flowchart_id}` - View generated flowchart (HTML)
-- `GET /download/{flowchart_id}` - Download flowchart as HTML file
-
-### 🎨 Image Generator API (`/Backend/Image Generator`)
-- Script-based service using Bytez API
-- Run: `python image_generator.py`
-- Generates images from text prompts using Stable Diffusion XL
-
-## 🤝 Contributing
-
-We welcome contributions! Please follow these steps:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-### Development Guidelines
-- Follow PEP 8 for Python code
-- Use TypeScript for frontend development
-- Write comprehensive tests
-- Update documentation for new features
-- Ensure all tests pass before submitting PR
-
-## 📞 Support & Help
-
-### Getting Help
-- **Documentation**: Check the `/docs` folder for detailed guides
-- **Issues**: Report bugs on GitHub Issues
-- **Discussions**: Join community discussions on GitHub
-- **Email**: Contact maintainers at [sachingoyal9274@gmail.com]
-
-### Common Issues
-- **API Connection Issues**: Ensure all backend services are running
-- **Environment Variables**: Double-check your `.env` file configuration
-- **Dependencies**: Run `pip install -r requirements.txt` for backend
-
-## 🏗️ System Architecture
-
-```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Frontend      │    │   Backend       │    │   AI Services   │
-│   (Next.js)     │◄──►│   Services      │◄──►│   (Gemini,      │
-│                 │    │   (FastAPI)     │    │    Groq, etc.)  │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-         │                       │                       │
-         ▼                       ▼                       ▼
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Database      │    │   External APIs │    │   File Storage  │
-│   (MySQL)       │    │   (Bytez,       │    │   (Generated    │
-│                 │    │    RapidAPI)    │    │    Images/HTML) │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-```
-
-### Service Ports
-- **Chatbot Service**: Port 8000
-- **Summarizer Service**: Port 8001
-- **Persona Flow Service**: Port 8002
-- **Flowchart Maker**: Port 8003
-- **Course Generator**: Port 8004
-- **Database Chat**: Port 8005
-- **Frontend**: Port 3000
-
-## 🚀 Deployment
-
-### Docker Deployment
 ```bash
-# Build and run all services
-docker-compose up --build
-
-# Run specific service
-docker-compose up chatbot-service
+# after editing a requirements.in or constraints.in (needs uv on the PATH; any Python 3 runs the script)
+python scripts/update_locks.py                 # every lock, or just one: python scripts/update_locks.py Chatbot
 ```
 
-### Cloud Deployment
-- **AWS**: Deploy to ECS/EKS with ALB
-- **Google Cloud**: Use Cloud Run or GKE
-- **Azure**: Deploy to AKS with Application Gateway
+`requirements.txt` at the root is the lock for development: all seven services plus pytest, httpx and ruff.
 
-### Environment Variables for Production
-```env
-# Production settings
-ENVIRONMENT=production
-LOG_LEVEL=INFO
-CORS_ORIGINS=https://yourdomain.com
-DATABASE_URL=mysql://user:pass@host:port/db
-REDIS_URL=redis://host:port
-```
+## Deployment
 
-## 📊 Performance & Monitoring
+Both pipelines run on push to `main`, and both run the service's tests first: a red test never deploys.
 
-### Key Metrics
-- **Response Time**: <2s for most endpoints
-- **Throughput**: 100+ requests/minute per service
-- **Availability**: 99.5% uptime target
-- **Error Rate**: <1% error rate
+- **Hugging Face Spaces** (`.github/workflows/hf_sync.yml`): each of the seven folders is synced to
+  its own Space, which builds it with the folder's `Dockerfile` (Python 3.13, port 7860, runs as an
+  unprivileged user). Keys and settings go into the Space's *Variables and secrets*.
+- **Azure Web App** (`.github/workflows/main_aimitra.yml`): the Chatbot only, Python 3.12, started
+  with gunicorn. Settings go into the App Service's environment variables.
+- **CI** (`.github/workflows/ci.yml`): lint plus every service's tests, on every push and pull request.
 
-### Monitoring Setup
-```bash
-# Health checks
-curl http://localhost:8000/health
-curl http://localhost:8001/health
+`SECRET_KEY` must be set in each place (Azure for the Chatbot, the `persona-flow-space` for Persona
+Flow) and must be the same value in both, otherwise tokens are rejected when `AUTH_REQUIRED` is on.
 
-# Metrics endpoint (if implemented)
-curl http://localhost:8000/metrics
-```
+## How the services protect themselves
 
-## 🔒 Security
+- **Visitors' addresses are never trusted blindly.** The Summarizer and Database Speaks only contact
+  public addresses (every redirect hop is checked too), so nobody can make them read cloud metadata
+  or anything else inside the private network.
+- **Database Speaks cannot change data.** It opens a read-only session on the visitor's database,
+  caps the question length and stops the agent after a time limit.
+- **Rate limits and concurrency caps** on every endpoint that costs money (model calls, web searches).
+- **One crew, one request.** CrewAI agents and tasks are built per request, so two visitors never
+  share state; CrewAI usage telemetry is switched off.
+- **Tokens** are signed with `SECRET_KEY` (bcrypt for passwords); passwords are never logged and
+  neither are database credentials.
 
-### Authentication & Authorization
-- JWT-based authentication for user sessions
-- API key authentication for external integrations
-- Role-based access control (RBAC)
+## License
 
-### Data Protection
-- All data encrypted in transit (HTTPS/TLS 1.3)
-- Sensitive data encrypted at rest
-- Regular security audits and dependency updates
-
-### API Security
-- Rate limiting (100 requests/minute per IP)
-- Input validation and sanitization
-- CORS configuration for allowed origins
-
-## 🐛 Troubleshooting
-
-### Common Issues & Solutions
-
-#### Backend Service Won't Start
-```bash
-# Check if port is available
-netstat -tulpn | grep :8000
-
-# Check environment variables
-echo $GEMINI_KEY
-
-# Check logs
-tail -f logs/backend.log
-```
-
-#### Database Connection Issues
-```bash
-# Test MySQL connection
-mysql -h localhost -u user -p dbname -e "SELECT 1"
-
-# Check connection string
-mysql://user:pass@host:port/db
-```
-
-#### AI Service Errors
-```bash
-# Check API key validity
-curl -H "Authorization: Bearer $GEMINI_KEY" \
-     https://generativelanguage.googleapis.com/v1/models
-
-# Verify quota limits
-# Check API dashboard for usage
-```
-
-#### Frontend Build Issues
-```bash
-# Clear cache and reinstall
-rm -rf node_modules package-lock.json
-npm install
-
-# Check Node.js version
-node --version  # Should be 18+
-```
-
-
-
-## 📄 License
-
-This project is licensed under the MIT License 
-
----
-
-**Built with ❤️ using cutting-edge AI technologies**
-
-*Empowering the future with intelligent automation and conversational AI*
+MIT
