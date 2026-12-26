@@ -1,0 +1,21 @@
+# Everything needed to work on the whole repository: all backend services plus the
+# test tools. Each backend service has its own requirements.in with only what it uses;
+# the service requirements.txt files (and this one) are generated from them:
+#
+#     python scripts/update_locks.py
+#
+# Install for development:  pip install -r requirements.txt
+
+-r Backend/Chatbot/requirements.in
+-r Backend/Persona_Flow/backend/requirements.in
+-r Backend/DB_Chat/requirements.in
+-r Backend/Summarizer/backend/requirements.in
+-r Backend/course_gen/backend/requirements.in
+-r Backend/flowchart_maker/mycode/requirements.in
+-r Backend/Image_Generator/requirements.in
+-c constraints.in
+
+# tests
+pytest
+httpx  # FastAPI's TestClient speaks through it
+ruff
