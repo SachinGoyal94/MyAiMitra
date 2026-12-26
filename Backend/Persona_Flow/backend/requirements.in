@@ -1,0 +1,17 @@
+# What Persona Flow imports, nothing more. Versions live in ../../../constraints.in. Regenerate the lock: python scripts/update_locks.py
+# web service
+fastapi
+uvicorn
+gunicorn
+python-multipart
+pydantic
+python-dotenv
+# app database (TiDB / MySQL, or SQLite for tests)
+sqlalchemy
+pymysql
+# accounts (optional token auth)
+python-jose
+# models
+crewai[google-genai]
+langchain-google-genai
+-c ../../../constraints.in
