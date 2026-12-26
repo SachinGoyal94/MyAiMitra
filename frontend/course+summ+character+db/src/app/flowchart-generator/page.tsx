@@ -1,322 +1,300 @@
 'use client'
 
-import { useState, useRef } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/textarea'
-import { Label } from '@/components/ui/label'
-import { Badge } from '@/components/ui/badge'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Loader2, Download, RefreshCw, ArrowLeft, Sparkles, Check } from 'lucide-react'
-import { useRouter } from 'next/navigation'
-import Link from 'next/link'
-import AuroraBackground from '@/components/ui/AuroraBackground'
+import { useState } from 'react'
+import {
+  AlertCircle,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Eye,
+  GitBranch,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react'
 import { BACKEND_URLS } from '@/config/backend_urls'
+import AppShell from '@/components/AppShell'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
+
+const EXAMPLES = [
+  'If user age >= 18 they can drive LMV, and if >= 24 they can drive HMV, else not eligible.',
+  'User submits login -> validate credentials -> if valid load dashboard, else increment retries and lock after 3 failures.',
+  'Customer places order -> check inventory -> if in stock charge payment and ship, else notify out of stock.',
+]
 
 export default function FlowchartGenerator() {
-  const router = useRouter()
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
   const [htmlContent, setHtmlContent] = useState<string | null>(null)
   const [flowchartId, setFlowchartId] = useState<string | null>(null)
+  const [generatedCode, setGeneratedCode] = useState<string>('')
+  const [definition, setDefinition] = useState<string>('')
+  const [copiedKey, setCopiedKey] = useState<'code' | 'dsl' | null>(null)
 
   const API_BASE_URL = BACKEND_URLS.FLOWCHART
 
-  const handleGenerateFlowchart = async () => {
-    if (!input.trim()) {
-      setError('Please enter a flowchart description')
-      return
-    }
+  const handleGenerate = async () => {
+    const query = input.trim()
+    if (!query || isLoading) return
 
     setIsLoading(true)
     setError(null)
-    setSuccess(null)
     setHtmlContent(null)
     setFlowchartId(null)
+    setGeneratedCode('')
+    setDefinition('')
 
     try {
-      // Step 1: POST to /generate endpoint
-      const generateResponse = await fetch(`${API_BASE_URL}/generate`, {
+      const genRes = await fetch(`${API_BASE_URL}/generate`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          query: input.trim(),
-        }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query }),
       })
-
-      if (!generateResponse.ok) {
-        const errorData = await generateResponse.json().catch(() => ({}))
-        throw new Error(errorData.detail || `API Error: ${generateResponse.status}`)
+      if (!genRes.ok) {
+        const errData = await genRes.json().catch(() => ({}))
+        throw new Error(errData.detail || `API Error (${genRes.status})`)
       }
+      const data = await genRes.json()
+      if (!data.success) throw new Error(data.message || 'Failed to generate flowchart.')
 
-      const responseData = await generateResponse.json()
-      
-      if (!responseData.success) {
-        throw new Error(responseData.message || 'Failed to generate flowchart')
+      setFlowchartId(String(data.flowchart_id ?? ''))
+      setGeneratedCode(String(data.generated_code ?? ''))
+      setDefinition(String(data.flowchart_definition ?? ''))
+
+      if (data.download_url) {
+        const htmlRes = await fetch(`${API_BASE_URL}${data.download_url}`)
+        if (!htmlRes.ok) throw new Error('Generated diagram could not be downloaded for preview.')
+        setHtmlContent(await htmlRes.text())
       }
-
-      const { flowchart_id, download_url } = responseData
-
-      setFlowchartId(flowchart_id)
-      
-      // Step 2: GET the HTML file using the flowchart_id
-      const htmlResponse = await fetch(`${API_BASE_URL}${download_url}`)
-      
-      if (!htmlResponse.ok) {
-        throw new Error('Failed to fetch generated HTML')
-      }
-
-      const htmlText = await htmlResponse.text()
-      setHtmlContent(htmlText)
-      setSuccess('Flowchart generated successfully!')
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to generate flowchart'
-      setError(`${errorMessage}. Please try again.`)
-      console.error('Flowchart generation error:', err)
+      setError(err instanceof Error ? err.message : 'Failed to generate flowchart.')
     } finally {
       setIsLoading(false)
     }
   }
 
-  const handleDownloadHTML = () => {
+  const handleDownload = () => {
     if (!htmlContent || !flowchartId) return
+    const blob = new Blob([htmlContent], { type: 'text/html' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `flowchart_${flowchartId}.html`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  }
 
+  const handleCopy = async (key: 'code' | 'dsl', text: string) => {
     try {
-      const element = document.createElement('a')
-      const file = new Blob([htmlContent], { type: 'text/html' })
-      element.href = URL.createObjectURL(file)
-      element.download = `flowchart_${flowchartId}.html`
-      document.body.appendChild(element)
-      element.click()
-      document.body.removeChild(element)
-      setSuccess('HTML file downloaded successfully!')
-    } catch (err) {
-      setError('Failed to download file')
+      await navigator.clipboard.writeText(text)
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1800)
+    } catch {
+      // ignore
     }
   }
 
-  const handleClear = () => {
-    setInput('')
-    setHtmlContent(null)
-    setFlowchartId(null)
-    setError(null)
-    setSuccess(null)
-  }
-
-  const exampleInputs = [
-    "if a user age is more than 18 they can drive lmv and if more than 24 than hmv",
-    "User logs in -> Validate credentials -> If valid, show dashboard, else show error",
-    "Customer places order -> Check inventory -> If in stock, create shipment, else notify customer -> Process payment",
-  ]
-
-  const handleExampleInput = (example: string) => {
-    setInput(example)
-    setError(null)
-  }
-
   return (
-    <div className="min-h-screen relative overflow-hidden text-white">
-      <AuroraBackground />
-
-      <style jsx>{`
-        @keyframes slide-up {
-          from { 
-            opacity: 0;
-            transform: translateY(30px);
-          }
-          to { 
-            opacity: 1;
-            transform: translateY(0);
-          }
-        }
-        .slide-up {
-          animation: slide-up 0.6s ease-out;
-        }
-      `}</style>
-
-      {/* Header */}
-      <header className="border-b border-white/10 bg-black/50 backdrop-blur-xl sticky top-0 z-20 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
-        <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Link href="/" className="flex items-center gap-2 hover:opacity-80 transition-opacity">
-                <div className="w-10 h-10 bg-gradient-to-br from-yellow-500 to-orange-500 rounded-xl flex items-center justify-center shadow-[0_0_20px_rgba(234,179,8,0.4)]">
-                  <Sparkles className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <h1 className="text-lg font-bold bg-gradient-to-r from-yellow-200 via-orange-200 to-pink-200 bg-clip-text text-transparent">
-                    Flowchart Generator
-                  </h1>
-                </div>
-              </Link>
-            </div>
-            <Button 
-              variant="outline"
-              onClick={() => router.back()}
-              className="flex items-center gap-2 border-white/20 text-white/70 bg-white/5 hover:bg-white/10 transition-all duration-300"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              Back
-            </Button>
+    <AppShell
+      title="Flowchart Maker"
+      subtitle="Convert plain-English logic into interactive HTML diagrams"
+      badge={
+        flowchartId ? (
+          <Badge className="border-emerald-500/25 bg-emerald-500/10 font-mono text-[10px] text-emerald-300 hover:bg-emerald-500/10">
+            {flowchartId}
+          </Badge>
+        ) : (
+          <Badge className="border-rose-500/25 bg-rose-500/10 text-[11px] text-rose-300 hover:bg-rose-500/10">
+            Live Preview
+          </Badge>
+        )
+      }
+      actions={
+        htmlContent ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleDownload}
+            className="h-8 gap-1.5 border-white/[0.1] bg-white/[0.03] text-xs text-zinc-200 hover:bg-white/[0.07]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download HTML
+          </Button>
+        ) : null
+      }
+    >
+      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-4 py-6 md:grid-cols-[320px_1fr] xl:grid-cols-[380px_1fr] lg:px-8 lg:py-8">
+        {/* Prompt Panel */}
+        <section className="h-fit space-y-5 rounded-2xl border border-white/[0.08] bg-[#111114] p-5">
+          <div className="space-y-2">
+            <Label htmlFor="fc-input" className="text-xs font-medium text-zinc-300">
+              Describe your process or logic
+            </Label>
+            <Textarea
+              id="fc-input"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              rows={7}
+              placeholder="e.g., User logs in -> validate credentials -> if valid show dashboard, else show error..."
+              className="resize-none border-white/[0.1] bg-[#09090b] text-sm leading-relaxed text-white placeholder:text-zinc-600 focus-visible:border-indigo-500"
+            />
           </div>
-        </div>
-      </header>
 
-      <main className="container mx-auto px-4 py-8 relative z-10">
-        <div className="max-w-2xl mx-auto">
-          {/* Input Card */}
-          <Card className="shadow-2xl border border-white/10 bg-black/50 backdrop-blur-xl rounded-2xl slide-up">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-white">
-                <Sparkles className="w-5 h-5 text-yellow-400" />
-                Flowchart Generator
-              </CardTitle>
-              <CardDescription className="text-indigo-300/60">Describe your flowchart logic to generate a diagram</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {/* Input Textarea */}
-              <div className="space-y-2">
-                <Label htmlFor="flowchart-input" className="text-sm font-medium text-indigo-200">
-                  Flowchart Description
-                </Label>
-                <Textarea
-                  id="flowchart-input"
-                  placeholder="E.g., if a user age is more than 18 they can drive lmv and if more than 24 than hmv"
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  className="min-h-[200px] resize-none bg-white/5 border-white/20 text-white placeholder:text-white/40 focus:border-yellow-500/50 focus:ring-yellow-500/30"
-                />
-                <p className="text-xs text-indigo-300/50">
-                  Tip: Describe the logic flow, decision points, and conditions clearly
-                </p>
-              </div>
-
-              {/* Example Inputs */}
-              <div className="space-y-2">
-                <Label className="text-sm font-medium text-indigo-200">Quick Examples</Label>
-                <div className="space-y-2">
-                  {exampleInputs.map((example, index) => (
-                    <Button
-                      key={index}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleExampleInput(example)}
-                      className="w-full text-left justify-start text-xs h-auto py-2 px-3 border-white/10 bg-white/5 text-indigo-200/70 hover:bg-white/10 hover:border-yellow-500/30 transition-all duration-300"
-                    >
-                      <span className="truncate">{example.substring(0, 50)}...</span>
-                    </Button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="space-y-2 pt-4 border-t border-white/10">
-                <Button
-                  onClick={handleGenerateFlowchart}
-                  disabled={isLoading || !input.trim()}
-                  className="w-full bg-gradient-to-r from-yellow-600 via-orange-600 to-pink-600 hover:from-yellow-500 hover:via-orange-500 hover:to-pink-500 text-white shadow-lg shadow-orange-500/30 transition-all duration-300 hover:scale-[1.02]"
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-zinc-400">Quick examples</p>
+            <div className="space-y-1.5">
+              {EXAMPLES.map((example, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => {
+                    setInput(example)
+                    setError(null)
+                  }}
+                  className="block w-full rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-left text-xs leading-relaxed text-zinc-400 transition-colors hover:border-white/[0.14] hover:bg-white/[0.04] hover:text-zinc-200"
                 >
-                  {isLoading ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Generating...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="mr-2 h-4 w-4" />
-                      Generate Flowchart
-                    </>
-                  )}
-                </Button>
+                  {example}
+                </button>
+              ))}
+            </div>
+          </div>
 
-                {htmlContent && (
-                  <>
+          <div className="flex gap-2">
+            <Button
+              onClick={handleGenerate}
+              disabled={isLoading || !input.trim()}
+              className="h-10 flex-1 bg-indigo-600 text-white hover:bg-indigo-500"
+            >
+              {isLoading ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Generating...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="mr-2 h-4 w-4" />
+                  Generate Diagram
+                </>
+              )}
+            </Button>
+            {(input || htmlContent) && (
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={() => {
+                  setInput('')
+                  setHtmlContent(null)
+                  setFlowchartId(null)
+                  setGeneratedCode('')
+                  setDefinition('')
+                  setError(null)
+                }}
+                aria-label="Reset"
+                className="h-10 w-10 shrink-0 border-white/[0.1] bg-white/[0.02] text-zinc-300 hover:bg-white/[0.06]"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
+
+          {error && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-500/25 bg-red-500/10 p-3 text-xs text-red-300">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+        </section>
+
+        {/* Preview / Code / DSL */}
+        <section className="flex min-h-[500px] flex-col rounded-2xl border border-white/[0.08] bg-[#111114] p-5">
+          {htmlContent ? (
+            <Tabs defaultValue="preview" className="flex flex-1 flex-col">
+              <TabsList className="mb-4 grid w-full grid-cols-3 border border-white/[0.08] bg-[#09090b] p-1 sm:w-auto sm:inline-grid">
+                <TabsTrigger value="preview" className="gap-1.5 text-xs data-[state=active]:bg-white/[0.1] data-[state=active]:text-white">
+                  <Eye className="h-3.5 w-3.5" />
+                  Preview
+                </TabsTrigger>
+                <TabsTrigger value="code" className="gap-1.5 text-xs data-[state=active]:bg-white/[0.1] data-[state=active]:text-white">
+                  <Code2 className="h-3.5 w-3.5" />
+                  Python
+                </TabsTrigger>
+                <TabsTrigger value="dsl" className="gap-1.5 text-xs data-[state=active]:bg-white/[0.1] data-[state=active]:text-white">
+                  <GitBranch className="h-3.5 w-3.5" />
+                  DSL
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="preview" className="mt-0 flex-1">
+                {/* Opaque-origin sandboxed preview: renders diagram JS without access to app cookies/storage. */}
+                <iframe
+                  title="Generated Flowchart Preview"
+                  srcDoc={htmlContent}
+                  sandbox="allow-scripts"
+                  className="h-[480px] w-full rounded-xl border border-white/[0.08] bg-white"
+                />
+              </TabsContent>
+
+              <TabsContent value="code" className="mt-0 flex-1">
+                <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#09090b]">
+                  <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-2">
+                    <span className="font-mono text-[11px] text-zinc-500">python</span>
                     <Button
-                      onClick={handleDownloadHTML}
-                      className="w-full bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-500 hover:to-emerald-500 text-white shadow-lg shadow-green-500/30 transition-all duration-300 hover:scale-[1.02]"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleCopy('code', generatedCode)}
+                      className="h-7 gap-1 text-xs text-zinc-400 hover:text-white"
                     >
-                      <Download className="mr-2 h-4 w-4" />
-                      Download HTML
+                      {copiedKey === 'code' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === 'code' ? 'Copied' : 'Copy'}
                     </Button>
+                  </div>
+                  <pre className="max-h-[440px] overflow-auto p-4 font-mono text-xs leading-relaxed text-zinc-200">
+                    <code>{generatedCode}</code>
+                  </pre>
+                </div>
+              </TabsContent>
 
-                    {flowchartId && (
-                      <div className="bg-white/5 border border-white/10 p-3 rounded-lg">
-                        <p className="text-xs font-medium text-indigo-200 mb-2">Flowchart ID:</p>
-                        <p className="text-xs text-indigo-300/60 break-all font-mono">{flowchartId}</p>
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {input && (
-                  <Button
-                    onClick={handleClear}
-                    variant="outline"
-                    className="w-full border-white/10 text-white/60 bg-white/5 hover:bg-white/10 transition-all duration-300"
-                  >
-                    <RefreshCw className="mr-2 h-4 w-4" />
-                    Clear
-                  </Button>
-                )}
+              <TabsContent value="dsl" className="mt-0 flex-1">
+                <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#09090b]">
+                  <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-2">
+                    <span className="font-mono text-[11px] text-zinc-500">flowchart.js DSL</span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleCopy('dsl', definition)}
+                      className="h-7 gap-1 text-xs text-zinc-400 hover:text-white"
+                    >
+                      {copiedKey === 'dsl' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copiedKey === 'dsl' ? 'Copied' : 'Copy'}
+                    </Button>
+                  </div>
+                  <pre className="max-h-[440px] overflow-auto p-4 font-mono text-xs leading-relaxed text-zinc-200">
+                    <code>{definition}</code>
+                  </pre>
+                </div>
+              </TabsContent>
+            </Tabs>
+          ) : (
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-500/20 bg-rose-500/10">
+                <GitBranch className="h-5 w-5 text-rose-400" />
               </div>
-
-              {/* Status Messages */}
-              {error && (
-                <Alert className="border-red-500/30 bg-red-500/10 slide-up">
-                  <AlertDescription className="text-red-300 text-sm">
-                    {error}
-                  </AlertDescription>
-                </Alert>
-              )}
-
-              {success && (
-                <Alert className="border-green-500/30 bg-green-500/10 slide-up">
-                  <AlertDescription className="text-green-300 text-sm flex items-center gap-2">
-                    <Check className="w-4 h-4" />
-                    {success}
-                  </AlertDescription>
-                </Alert>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Information Section */}
-          <Card className="mt-6 shadow-2xl border border-white/10 bg-black/50 backdrop-blur-xl rounded-2xl slide-up" style={{ animationDelay: '0.2s' }}>
-            <CardHeader>
-              <CardTitle className="text-lg text-white">How to Use</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="space-y-2">
-                  <Badge className="bg-indigo-500/20 text-indigo-300 border-indigo-500/30">Step 1</Badge>
-                  <h4 className="font-medium text-white">Describe Your Logic</h4>
-                  <p className="text-sm text-indigo-300/60">
-                    Write a clear description of your flowchart logic including decision points and conditions.
-                  </p>
-                </div>
-                <div className="space-y-2">
-                  <Badge className="bg-purple-500/20 text-purple-300 border-purple-500/30">Step 2</Badge>
-                  <h4 className="font-medium text-white">Generate Diagram</h4>
-                  <p className="text-sm text-indigo-300/60">
-                    Click "Generate Flowchart" to convert your description into a visual diagram.
-                  </p>
-                </div>
-                <div className="space-y-2">
-                  <Badge className="bg-green-500/20 text-green-300 border-green-500/30">Step 3</Badge>
-                  <h4 className="font-medium text-white">Download</h4>
-                  <p className="text-sm text-indigo-300/60">
-                    Download the generated HTML file to use your flowchart anywhere.
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </main>
-    </div>
+              <h2 className="text-base font-semibold text-white">Live diagram canvas</h2>
+              <p className="mt-1.5 max-w-sm text-sm text-zinc-400">
+                Describe conditions, loops, or workflows on the left. Your diagram previews right here along with its generated Python and flowchart DSL.
+              </p>
+            </div>
+          )}
+        </section>
+      </div>
+    </AppShell>
   )
 }
