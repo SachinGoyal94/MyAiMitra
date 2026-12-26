@@ -87,9 +87,13 @@ export default function Summarizer() {
       clearTimeout(timeoutId)
       
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`)
+        // The backend says what went wrong in `detail` (page unreachable, no transcript, not configured ...)
+        const errorData = await response.json().catch(() => ({}))
+        throw new Error(
+          (typeof errorData.detail === 'string' && errorData.detail) || `HTTP ${response.status}: ${response.statusText}`
+        )
       }
-      
+
       let data
       try {
         data = await response.json()

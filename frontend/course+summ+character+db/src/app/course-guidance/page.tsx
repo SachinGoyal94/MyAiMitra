@@ -41,22 +41,17 @@ export default function CourseGuidancePage() {
   React.useEffect(() => {
     const checkBackendStatus = async () => {
       try {
-        const testResponse = await fetch(`${API_BASE}/generate/course`, {
-          method: 'POST',
-          headers: {
-            'Accept': 'application/json',
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ course: 'test' }),
+        // A real health check. (This used to POST a course named "test" to /generate/course, which made
+        // the backend start a minutes-long generation, with real search and model calls, on every page view.)
+        const response = await fetch(`${API_BASE}/health`, {
+          headers: { 'Accept': 'application/json' },
           signal: AbortSignal.timeout(3000)
         })
-        setBackendStatus('online')
+        setBackendStatus(response.status === 503 ? 'offline' : 'online')
       } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') {
-          setBackendStatus('online')
-        } else {
-          setBackendStatus('online')
-        }
+        // A container that is still waking up does not answer within 3 seconds: give it the benefit of the doubt.
+        const timedOut = error instanceof Error && error.name === 'AbortError'
+        setBackendStatus(timedOut ? 'online' : 'offline')
       }
     }
 
@@ -130,7 +125,11 @@ export default function CourseGuidancePage() {
           }
 
           if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`)
+            // The backend explains what went wrong in `detail` (too busy, not configured, took too long ...)
+            const errorData = await response.json().catch(() => ({}))
+            throw new Error(
+              (typeof errorData.detail === 'string' && errorData.detail) || `HTTP ${response.status}: ${response.statusText}`
+            )
           }
 
           data = await response.json()

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { BACKEND_URLS } from '@/config/backend_urls'
+import { BACKEND_TIMEOUT_MS } from '@/lib/backend'
 
 export async function POST(request: NextRequest) {
   try {
@@ -20,7 +21,7 @@ export async function POST(request: NextRequest) {
     
     // Create a timeout controller
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 30000) // 30 seconds timeout
+    const timeoutId = setTimeout(() => controller.abort(), BACKEND_TIMEOUT_MS)
     
     try {
       const response = await fetch(`${BACKEND_URLS.DB_CHAT}/chat`, {

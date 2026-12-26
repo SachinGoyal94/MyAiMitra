@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Loader2, MessageCircle, User, Lock, History, Trash2, Send, Bot, Settings, Sparkles, Clock, ArrowLeft, Plus, Edit3, UserCircle, AlertTriangle } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import AuroraBackground from '@/components/ui/AuroraBackground'
+import { getAuthHeaders } from '@/lib/auth'
 
 interface CharacterMessage {
   id: number
@@ -93,6 +94,7 @@ export default function CharacterChat() {
         method: options.method || 'GET',
         headers: {
           'Content-Type': 'application/json',
+          ...getAuthHeaders(), // the API routes pass the login token on to the Persona backend
           ...options.headers,
         },
         body: options.body,
@@ -199,6 +201,7 @@ export default function CharacterChat() {
       console.log('Sending request to /set_character')
       const response = await fetch('/api/set_character', {
         method: 'POST',
+        headers: getAuthHeaders(),
         body: formData,
       })
 
@@ -254,6 +257,7 @@ export default function CharacterChat() {
 
       const response = await fetch('/api/chat', {
         method: 'POST',
+        headers: getAuthHeaders(),
         body: formData,
       })
 
@@ -323,6 +327,7 @@ export default function CharacterChat() {
 
       const response = await fetch(`/api/character/${personaId}`, {
         method: 'DELETE',
+        headers: getAuthHeaders(),
         body: formData,
       })
 

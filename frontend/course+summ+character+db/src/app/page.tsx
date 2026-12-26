@@ -33,6 +33,9 @@ interface User {
   token?: string
 }
 
+// Shown until the backend's own list arrives (GET /models); the first one is the default.
+const ENGINES = ['gemini-3.1-flash-lite-preview', 'gemini-2.5-flash-lite', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b']
+
 export default function Home() {
   const router = useRouter()
   const [user, setUser] = useState<User | null>(null)
@@ -40,7 +43,8 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null)
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([])
   const [currentMessage, setCurrentMessage] = useState('')
-  const [selectedEngine, setSelectedEngine] = useState('gemini-3.1-flash-lite-preview')
+  const [selectedEngine, setSelectedEngine] = useState(ENGINES[0])
+  const [engines, setEngines] = useState<string[]>(ENGINES)
   const [useHistory, setUseHistory] = useState(true)
   const [maxHistory, setMaxHistory] = useState(10)
   const [mockMode, setMockMode] = useState(false)
@@ -54,6 +58,24 @@ export default function Home() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [chatHistory])
+
+  // The backend decides which engines exist, so the list cannot drift out of date
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch(`${BACKEND_URLS.MAIN_APP}/models`, { signal: controller.signal })
+      .then(response => (response.ok ? response.json() : null))
+      .then(data => {
+        const models = Array.isArray(data?.models) ? data.models.filter((m: unknown) => typeof m === 'string') : []
+        if (models.length > 0) {
+          setEngines(models)
+          setSelectedEngine(current => (models.includes(current) ? current : models[0]))
+        }
+      })
+      .catch(() => {
+        // backend unreachable: the default list stays
+      })
+    return () => controller.abort()
+  }, [])
 
   // API functions
   const apiCall = async (endpoint: string, options: RequestInit = {}) => {
@@ -276,18 +298,18 @@ export default function Home() {
   const getModelIcon = (engine?: string) => {
     if (!engine) return '🤖'
     if (engine.includes('gemini')) return '🚀'
-    if (engine.includes('llama3')) return '🧠'
+    if (engine.includes('gpt-oss')) return '🟠'
+    if (engine.includes('llama')) return '🧠'
     if (engine.includes('gemma')) return '💎'
-    if (engine.includes('llama-3.1')) return '⚡'
     return '🤖'
   }
 
   const getModelName = (engine?: string) => {
     if (!engine) return 'Unknown'
     if (engine.includes('gemini')) return 'Gemini'
-    if (engine.includes('llama3')) return 'Llama 3'
+    if (engine.includes('gpt-oss')) return 'GPT-OSS'
+    if (engine.includes('llama')) return 'Llama'
     if (engine.includes('gemma')) return 'Gemma'
-    if (engine.includes('llama-3.1')) return 'Llama 3.1'
     return engine
   }
 
@@ -565,15 +587,11 @@ export default function Home() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="llama-3.1-8b-instant" className="transition-all duration-200 hover:bg-indigo-50">
-                          ⚡ llama-3.1-8b-instant
-                        </SelectItem>
-                        <SelectItem value="llama-3.3-70b-versatile" className="transition-all duration-200 hover:bg-indigo-50">
-                          🧠 llama-3.3-70b-versatile
-                        </SelectItem>
-                        <SelectItem value="gemini-2.5-flash-lite" className="transition-all duration-200 hover:bg-indigo-50">
-                          🚀 gemini-2.5-flash-lite
-                        </SelectItem>
+                        {engines.map(engine => (
+                          <SelectItem key={engine} value={engine} className="transition-all duration-200 hover:bg-indigo-50">
+                            {getModelIcon(engine)} {engine}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
 

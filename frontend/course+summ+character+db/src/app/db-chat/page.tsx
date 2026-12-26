@@ -110,9 +110,7 @@ export default function DBChatPage() {
           mysql_db: dbConfig.mysql_db,
           mysql_port: dbConfig.mysql_port
         }
-        
-        console.log('Sending request to local API with data:', requestData)
-        
+
         const apiResponse = await fetch('/api/database-chat', {
           method: 'POST',
           headers: {
