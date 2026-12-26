@@ -1,117 +1,212 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { useState, useEffect, useRef, useMemo } from 'react'
+import {
+  ArrowUp,
+  Bot,
+  Check,
+  Clock,
+  Copy,
+  History,
+  Loader2,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
 import { BACKEND_URLS } from '@/config/backend_urls'
+import AppShell from '@/components/AppShell'
+import AuthSection from '@/components/home/AuthSection'
+import MarkdownText from '@/components/MarkdownText'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Badge } from '@/components/ui/badge'
-import { ScrollArea } from '@/components/ui/scroll-area'
-import { Separator } from '@/components/ui/separator'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Loader2, MessageCircle, User, Lock, History, Trash2, Send, Bot, Settings, Sparkles, Clock, UserCircle, Users, FileText, GraduationCap, Database, Zap } from 'lucide-react'
-import { useRouter } from 'next/navigation'
-import AuthSection from '@/components/home/AuthSection'
-import AuroraBackground from '@/components/ui/AuroraBackground'
-
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 
 interface ChatMessage {
   id: number
   question: string
   answer: string
-  engine: string
-  timestamp: string
+  engine?: string
+  timestamp?: string
+  created_at?: string
 }
 
-interface User {
+interface StoredUser {
   username: string
   token?: string
+  userId?: number
 }
 
-// Shown until the backend's own list arrives (GET /models); the first one is the default.
-const ENGINES = ['gemini-3.1-flash-lite-preview', 'gemini-2.5-flash-lite', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b']
+// Fallback until GET /models responds from the Chatbot backend.
+const DEFAULT_ENGINES = [
+  'gemini-3.1-flash-lite-preview',
+  'gemini-2.5-flash-lite',
+  'openai/gpt-oss-20b',
+  'openai/gpt-oss-120b',
+]
+
+const STARTER_PROMPTS = [
+  'Explain SQL indexing with a short example',
+  'Compare REST vs GraphQL in a quick table',
+  'Help me plan a 4-week study roadmap for Python',
+  'Draft a concise launch note for an AI side project',
+]
+
+const DEMO_HISTORY: ChatMessage[] = [
+  {
+    id: 1,
+    question: 'What can I do inside AI Mitra?',
+    answer:
+      'You can switch between live **Gemini** and **GPT-OSS** models right here, build custom personas in **Character Chat**, generate full syllabi in **Course Guidance**, summarize URLs or YouTube videos in **Summarizer**, run safe read-only queries in **Database Chat**, and turn logic into diagrams in **Flowchart Maker**.',
+    engine: 'gemini-3.1-flash-lite-preview',
+    timestamp: new Date(Date.now() - 1800000).toISOString(),
+  },
+]
+
+function formatEngineLabel(engine?: string): string {
+  if (!engine) return 'AI'
+  if (engine.startsWith('openai/')) return engine.replace('openai/', '')
+  return engine
+}
+
+function stripMarkdown(text: string): string {
+  return (text || '')
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/^#{1,4}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function getMessageTime(chat: ChatMessage): string {
+  const raw = chat.timestamp || chat.created_at
+  if (!raw) return ''
+  const date = new Date(raw)
+  return Number.isNaN(date.getTime())
+    ? ''
+    : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
 
 export default function Home() {
-  const router = useRouter()
-  const [user, setUser] = useState<User | null>(null)
+  const [user, setUser] = useState<StoredUser | null>(null)
+  const [hydrated, setHydrated] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([])
   const [currentMessage, setCurrentMessage] = useState('')
-  const [selectedEngine, setSelectedEngine] = useState(ENGINES[0])
-  const [engines, setEngines] = useState<string[]>(ENGINES)
+  const [selectedEngine, setSelectedEngine] = useState(DEFAULT_ENGINES[0])
+  const [engines, setEngines] = useState<string[]>(DEFAULT_ENGINES)
   const [useHistory, setUseHistory] = useState(true)
   const [maxHistory, setMaxHistory] = useState(10)
   const [mockMode, setMockMode] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historySearch, setHistorySearch] = useState('')
+  const [copiedId, setCopiedId] = useState<number | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
-
-
 
   const API_BASE = BACKEND_URLS.MAIN_APP
 
-  // Auto scroll to bottom when new messages arrive
+  // Restore session once on mount
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [chatHistory])
+    try {
+      const saved = localStorage.getItem('user')
+      if (saved) {
+        const parsed = JSON.parse(saved) as StoredUser
+        setUser(parsed)
+        if (!parsed.token) {
+          setMockMode(true)
+          setChatHistory(DEMO_HISTORY)
+        }
+      }
+    } catch {
+      localStorage.removeItem('user')
+    } finally {
+      setHydrated(true)
+    }
+  }, [])
 
-  // The backend decides which engines exist, so the list cannot drift out of date
+  // Load live model list from backend
   useEffect(() => {
+    if (!API_BASE) return
     const controller = new AbortController()
-    fetch(`${BACKEND_URLS.MAIN_APP}/models`, { signal: controller.signal })
-      .then(response => (response.ok ? response.json() : null))
-      .then(data => {
-        const models = Array.isArray(data?.models) ? data.models.filter((m: unknown) => typeof m === 'string') : []
+    fetch(`${API_BASE}/models`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const models = Array.isArray(data?.models)
+          ? data.models.filter((m: unknown): m is string => typeof m === 'string')
+          : []
         if (models.length > 0) {
           setEngines(models)
-          setSelectedEngine(current => (models.includes(current) ? current : models[0]))
+          setSelectedEngine((curr) => (models.includes(curr) ? curr : models[0]))
         }
       })
       .catch(() => {
-        // backend unreachable: the default list stays
+        // Keep fallback list when backend is offline
       })
     return () => controller.abort()
-  }, [])
+  }, [API_BASE])
 
-  // API functions
-  const apiCall = async (endpoint: string, options: RequestInit = {}) => {
-    const url = `${API_BASE}${endpoint}`
-    const headers = {
-      'Content-Type': 'application/json',
-      ...(user?.token && { Authorization: `Bearer ${user.token}` }),
-      ...options.headers,
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [chatHistory, isLoading])
+
+  const apiCall = async (endpoint: string, options: RequestInit = {}, tokenOverride?: string) => {
+    const token = tokenOverride ?? user?.token
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...options.headers,
+      },
+    })
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(errorData.detail || errorData.error || `HTTP ${response.status}`)
     }
-
-    try {
-      const response = await fetch(url, { ...options, headers })
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.detail || `HTTP ${response.status}`)
-      }
-
-      return await response.json()
-    } catch (err) {
-      throw new Error(err instanceof Error ? err.message : 'Network error')
-    }
+    return response.json()
   }
 
+  // Load real history only when authenticated with a token
+  useEffect(() => {
+    if (!user?.token || mockMode) return
+    let cancelled = false
+    apiCall('/history', {}, user.token)
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) {
+          // Backend returns newest-first; display chronologically in chat stream
+          setChatHistory([...rows].reverse())
+        }
+      })
+      .catch(() => {
+        // Keep empty stream quietly if backend wakes slowly
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [user?.token, mockMode])
+
   const handleLogin = async (username: string, password: string) => {
-    if (!username || !password) {
-      setError('Please fill in all fields')
+    const trimmed = username.trim()
+    if (!trimmed || !password) {
+      setError('Please enter both username and password.')
       return
     }
-
     setIsLoading(true)
     setError(null)
-
     try {
       const formData = new FormData()
-      formData.append('username', username)
+      formData.append('username', trimmed)
       formData.append('password', password)
       formData.append('grant_type', 'password')
 
@@ -119,618 +214,496 @@ export default function Home() {
         method: 'POST',
         body: formData,
       })
-
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
-        const errorMessage = errorData.detail || `Login failed (${response.status})`
-
-        // If API is down, offer mock mode
-        if (response.status >= 500 || response.status === 400) {
-          setError(`API Error: ${errorMessage}. The backend server appears to be down. Try Mock Mode to test the interface.`)
-          return
-        }
-
-        throw new Error(errorMessage)
+        setError(errorData.detail || `Login failed (${response.status}).`)
+        return
       }
-
       const data = await response.json()
-      const userData = { username, token: data.access_token }
-      setUser(userData)
-      localStorage.setItem('user', JSON.stringify(userData))
+      const nextUser: StoredUser = { username: trimmed, token: data.access_token }
+      setMockMode(false)
+      setUser(nextUser)
+      localStorage.setItem('user', JSON.stringify(nextUser))
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Login failed'
-      setError(`${errorMessage}. The backend server may be unavailable.`)
+      setError(
+        err instanceof Error
+          ? `${err.message}. Check your connection or explore in Demo Mode.`
+          : 'Unable to reach the authentication service.'
+      )
     } finally {
       setIsLoading(false)
     }
   }
 
   const handleRegister = async (username: string, password: string) => {
-    if (!username || !password) {
-      setError('Please fill in all fields')
+    const trimmed = username.trim()
+    if (!trimmed || !password) {
+      setError('Please enter both username and password.')
       return
     }
-
     setIsLoading(true)
     setError(null)
-
     try {
       await apiCall('/register', {
         method: 'POST',
-        body: JSON.stringify({
-          username,
-          password,
-        }),
+        body: JSON.stringify({ username: trimmed, password }),
       })
-
-      // Auto-login after registration
-      setTimeout(() => handleLogin(username, password), 100)
+      await handleLogin(trimmed, password)
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Registration failed'
-      setError(`${errorMessage}. The backend server may be unavailable. Try Mock Mode to test the interface.`)
-    } finally {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Registration failed. Try Demo Mode if the backend is unavailable.'
+      )
       setIsLoading(false)
     }
   }
 
   const handleMockLogin = () => {
-    const userData = { username: 'Demo User' }
-    setUser(userData)
-    localStorage.setItem('user', JSON.stringify(userData))
+    const demoUser: StoredUser = { username: 'Demo User' }
+    setUser(demoUser)
     setMockMode(true)
     setError(null)
-    // Add some demo chat history
-    setChatHistory([
-      {
-        id: 1,
-        question: "Hello! How are you?",
-        answer: "Hello! I'm doing great, thank you for asking! I'm here to help you with any questions you might have. What would you like to know today?",
-        engine: "gemini-3.1-flash-lite-preview",
-        timestamp: new Date(Date.now() - 3600000).toISOString()
-      },
-      {
-        id: 2,
-        question: "Can you explain quantum computing?",
-        answer: "Quantum computing is a revolutionary computing paradigm that uses quantum mechanics principles like superposition and entanglement to process information. Unlike classical computers that use bits (0 or 1), quantum computers use qubits that can exist in multiple states simultaneously, allowing them to solve certain complex problems much faster than traditional computers.",
-        engine: "llama3-8b-8192",
-        timestamp: new Date(Date.now() - 1800000).toISOString()
-      }
-    ])
+    setChatHistory(DEMO_HISTORY)
+    localStorage.setItem('user', JSON.stringify(demoUser))
   }
 
-  const handleSendMessage = async () => {
-    if (!currentMessage.trim() || !user) return
+  const handleLogout = () => {
+    setUser(null)
+    setMockMode(false)
+    setChatHistory([])
+    setError(null)
+    localStorage.removeItem('user')
+  }
+
+  const handleSendMessage = async (promptOverride?: string) => {
+    const question = (promptOverride ?? currentMessage).trim()
+    if (!question || !user || isLoading) return
 
     setIsLoading(true)
     setError(null)
+    setCurrentMessage('')
 
     try {
-      let response: any
-
+      let answerText = ''
       if (mockMode) {
-        // Mock response for demo
-        await new Promise(resolve => setTimeout(resolve, 1000)) // Simulate API delay
-        response = {
-          answer: `This is a mock response from ${getModelName(selectedEngine)}. The backend API is currently unavailable, but you can see how the interface works! Your question was: "${currentMessage}"`
-        }
+        await new Promise((resolve) => setTimeout(resolve, 650))
+        answerText = `**Demo response** from \`${selectedEngine}\`.\n\nYou asked:\n> ${question}\n\nSign in with an account connected to the live Chatbot backend to get real AI replies and persistent TiDB chat history.`
       } else {
-        response = await apiCall('/ask', {
+        const data = await apiCall('/ask', {
           method: 'POST',
           body: JSON.stringify({
-            question: currentMessage,
+            question,
             engine: selectedEngine,
             use_history: useHistory,
             max_history: maxHistory,
           }),
         })
+        answerText = data.answer || data.response || 'No response received.'
       }
 
-      const newMessage: ChatMessage = {
-        id: Date.now(),
-        question: currentMessage,
-        answer: response.answer || response.response || 'No response received',
-        engine: selectedEngine,
-        timestamp: new Date().toISOString(),
-      }
-
-      setChatHistory(prev => [...prev, newMessage])
-      setCurrentMessage('')
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          id: Date.now(),
+          question,
+          answer: answerText,
+          engine: selectedEngine,
+          timestamp: new Date().toISOString(),
+        },
+      ])
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to send message'
-      setError(`${errorMessage}. The backend server may be unavailable.`)
+      setCurrentMessage(question)
+      setError(err instanceof Error ? err.message : 'Failed to send message.')
     } finally {
       setIsLoading(false)
     }
   }
 
-  const loadChatHistory = async () => {
-    if (!user) return
-
-    try {
-      const history = await apiCall('/history')
-      setChatHistory(history || [])
-    } catch (err) {
-      console.error('Failed to load history:', err)
-    }
-  }
-
   const deleteHistory = async () => {
     if (!user) return
-
+    if (mockMode) {
+      setChatHistory([])
+      return
+    }
     try {
       await apiCall('/history', { method: 'DELETE' })
       setChatHistory([])
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete history')
+      setError(err instanceof Error ? err.message : 'Failed to clear history.')
     }
   }
 
   const deleteSpecificChat = async (chatId: number) => {
     if (!user) return
-
+    if (mockMode) {
+      setChatHistory((prev) => prev.filter((item) => item.id !== chatId))
+      return
+    }
     try {
       await apiCall(`/history/${chatId}`, { method: 'DELETE' })
-      setChatHistory(prev => prev.filter(chat => chat.id !== chatId))
+      setChatHistory((prev) => prev.filter((item) => item.id !== chatId))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete chat')
+      setError(err instanceof Error ? err.message : 'Failed to delete message.')
     }
   }
 
-  useEffect(() => {
-    if (user) {
-      loadChatHistory()
+  const handleCopy = async (id: number, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedId(id)
+      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800)
+    } catch {
+      // ignore
     }
-  }, [user])
-
-  // Check for existing user session on page load
-  useEffect(() => {
-    const userData = localStorage.getItem('user')
-    if (userData) {
-      try {
-        setUser(JSON.parse(userData))
-      } catch (err) {
-        console.error('Failed to parse user data:', err)
-        localStorage.removeItem('user')
-      }
-    }
-  }, [])
-
-  const getModelIcon = (engine?: string) => {
-    if (!engine) return '🤖'
-    if (engine.includes('gemini')) return '🚀'
-    if (engine.includes('gpt-oss')) return '🟠'
-    if (engine.includes('llama')) return '🧠'
-    if (engine.includes('gemma')) return '💎'
-    return '🤖'
   }
 
-  const getModelName = (engine?: string) => {
-    if (!engine) return 'Unknown'
-    if (engine.includes('gemini')) return 'Gemini'
-    if (engine.includes('gpt-oss')) return 'GPT-OSS'
-    if (engine.includes('llama')) return 'Llama'
-    if (engine.includes('gemma')) return 'Gemma'
-    return engine
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase()
+    const newestFirst = [...chatHistory].reverse()
+    if (!q) return newestFirst
+    return newestFirst.filter(
+      (item) =>
+        item.question?.toLowerCase().includes(q) || item.answer?.toLowerCase().includes(q)
+    )
+  }, [chatHistory, historySearch])
+
+  if (!hydrated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#09090b] text-zinc-400">
+        <Loader2 className="h-5 w-5 animate-spin text-indigo-400" />
+      </div>
+    )
   }
 
   if (!user) {
     return (
-      <>
-        <AuroraBackground />
-        <AuthSection
-          onLogin={handleLogin}
-          onRegister={handleRegister}
-          onMockLogin={handleMockLogin}
-          isLoading={isLoading}
-          error={error}
-        />
-      </>
+      <AuthSection
+        onLogin={handleLogin}
+        onRegister={handleRegister}
+        onMockLogin={handleMockLogin}
+        onClearError={() => setError(null)}
+        isLoading={isLoading}
+        error={error}
+      />
     )
   }
 
   return (
-    <div className="min-h-screen relative overflow-hidden text-white">
-      {/* 3D Aurora Background */}
-      <AuroraBackground />
-
-      <style jsx>{`
-        .slide-in-right { animation: slide-in-right 0.4s ease-out; }
-        .slide-in-left { animation: slide-in-left 0.4s ease-out; }
-        .bounce-in { animation: bounce-in 0.5s ease-out; }
-        .message-hover { transition: all 0.25s ease; }
-        .message-hover:hover { transform: translateY(-2px); }
-        @keyframes slide-in-right {
-          from { opacity: 0; transform: translateX(30px); }
-          to { opacity: 1; transform: translateX(0); }
-        }
-        @keyframes slide-in-left {
-          from { opacity: 0; transform: translateX(-30px); }
-          to { opacity: 1; transform: translateX(0); }
-        }
-        @keyframes bounce-in {
-          0% { opacity: 0; transform: scale(0.3); }
-          50% { transform: scale(1.05); }
-          100% { opacity: 1; transform: scale(1); }
-        }
-      `}</style>
-      <header className="border-b border-white/10 bg-black/50 backdrop-blur-xl sticky top-0 z-20 shadow-[0_4px_30px_rgba(0,0,0,0.3)] transition-all duration-300">
-        <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500 rounded-xl flex items-center justify-center shadow-[0_0_20px_rgba(139,92,246,0.4)] hover:shadow-[0_0_30px_rgba(139,92,246,0.6)] hover:scale-110 transition-all duration-300 glow-pulse">
-                <Sparkles className="w-5 h-5 text-white" />
+    <AppShell
+      title="AI Chat"
+      subtitle="Multi-model assistant with saved conversation history"
+      fullHeight
+      isDemo={mockMode}
+      onLogout={handleLogout}
+      badge={
+        mockMode ? (
+          <Badge className="border-amber-500/25 bg-amber-500/10 text-[11px] font-medium text-amber-300 hover:bg-amber-500/10">
+            Demo
+          </Badge>
+        ) : (
+          <Badge className="border-emerald-500/25 bg-emerald-500/10 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/10">
+            Live
+          </Badge>
+        )
+      }
+      actions={
+        <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
+          <SheetTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 gap-1.5 border-white/[0.1] bg-white/[0.03] text-xs text-zinc-200 hover:bg-white/[0.07]"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">History</span>
+              <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                {chatHistory.length}
+              </span>
+            </Button>
+          </SheetTrigger>
+          <SheetContent className="flex w-full flex-col border-white/[0.08] bg-[#0d0d10] p-0 sm:max-w-sm">
+            <SheetHeader className="border-b border-white/[0.07] px-4 py-3.5">
+              <div className="flex items-center justify-between pr-6">
+                <SheetTitle className="text-sm font-semibold text-white">Saved History</SheetTitle>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={deleteHistory}
+                  disabled={chatHistory.length === 0}
+                  className="h-7 gap-1 text-xs text-zinc-400 hover:bg-red-500/10 hover:text-red-400"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Clear all
+                </Button>
               </div>
-              <div>
-                <h1 className="text-xl font-bold bg-gradient-to-r from-indigo-200 via-purple-200 to-pink-200 bg-clip-text text-transparent drop-shadow-sm">
-                  AI Mitra
-                </h1>
-                <p className="text-sm text-indigo-300/70">
-                  Welcome back, {user.username}
-                  {mockMode && (
-                    <Badge variant="secondary" className="ml-2 bg-green-100 text-green-700 border-green-200 animate-pulse">
-                      <Sparkles className="w-3 h-3 mr-1" />
-                      Mock Mode
-                    </Badge>
-                  )}
-                </p>
+              <div className="relative mt-2">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                <Input
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder="Search messages..."
+                  className="h-8 border-white/[0.08] bg-[#09090b] pl-8 text-xs text-white placeholder:text-zinc-500"
+                />
               </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={() => router.push('/character-chat')}
-                className="flex items-center gap-2 border-purple-500/30 text-purple-300 bg-purple-500/10 hover:bg-purple-500/20 transition-all duration-300 hover:scale-[1.02]"
-              >
-                <Users className="w-4 h-4" />
-                Character Chat
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => router.push('/summarizer')}
-                className="flex items-center gap-2 border-blue-500/30 text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 transition-all duration-300 hover:scale-[1.02]"
-              >
-                <FileText className="w-4 h-4" />
-                AI Summarizer
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setUser(null)
-                  setMockMode(false)
-                  setChatHistory([])
-                  localStorage.removeItem('user')
-                }}
-                className="flex items-center gap-2 border-white/20 text-white/70 bg-white/5 hover:bg-white/10 transition-all duration-300 hover:scale-[1.02]"
-              >
-                <Lock className="w-4 h-4" />
-                Logout
-              </Button>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      <main className="container mx-auto px-4 py-6">
-        {/* AI Tools Section */}
-        <div className="mb-8">
-          <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-2">
-            <Sparkles className="w-6 h-6 text-yellow-400" />
-            AI Tools & Features
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Character Chat Tool */}
-            <Card
-              className="shadow-lg border border-purple-500/30 bg-gradient-to-br from-purple-900/40 to-pink-900/40 backdrop-blur-md hover:shadow-[0_0_30px_rgba(168,85,247,0.4)] transition-all duration-300 hover:scale-[1.05] hover:border-purple-400/50 cursor-pointer group"
-              onClick={() => router.push('/character-chat')}
-            >
-              <CardContent className="p-4 text-center">
-                <div className="w-14 h-14 bg-gradient-to-br from-purple-500 to-pink-500 rounded-xl flex items-center justify-center mx-auto mb-3 shadow-lg group-hover:shadow-[0_0_20px_rgba(168,85,247,0.5)] transition-all duration-300">
-                  <Users className="w-6 h-6 text-white" />
+            </SheetHeader>
+            <div className="flex-1 space-y-2 overflow-y-auto p-3">
+              {filteredHistory.length === 0 ? (
+                <div className="py-12 text-center text-xs text-zinc-500">
+                  <Clock className="mx-auto mb-2 h-6 w-6 opacity-40" />
+                  No matching messages
                 </div>
-                <h3 className="font-semibold text-white mb-1">Character Chat</h3>
-                <p className="text-xs text-purple-200/70">Chat with AI characters</p>
-              </CardContent>
-            </Card>
-
-            {/* Course Guidance Tool */}
-            <Card
-              className="shadow-lg border border-blue-500/30 bg-gradient-to-br from-blue-900/40 to-cyan-900/40 backdrop-blur-md hover:shadow-[0_0_30px_rgba(59,130,246,0.4)] transition-all duration-300 hover:scale-[1.05] hover:border-blue-400/50 cursor-pointer group"
-              onClick={() => router.push('/course-guidance')}
-            >
-              <CardContent className="p-4 text-center">
-                <div className="w-14 h-14 bg-gradient-to-br from-blue-500 to-cyan-500 rounded-xl flex items-center justify-center mx-auto mb-3 shadow-lg group-hover:shadow-[0_0_20px_rgba(59,130,246,0.5)] transition-all duration-300">
-                  <GraduationCap className="w-6 h-6 text-white" />
-                </div>
-                <h3 className="font-semibold text-white mb-1">Course Guidance</h3>
-                <p className="text-xs text-blue-200/70">Generate AI courses</p>
-              </CardContent>
-            </Card>
-
-            {/* Database Chat Tool */}
-            <Card
-              className="shadow-lg border border-green-500/30 bg-gradient-to-br from-green-900/40 to-emerald-900/40 backdrop-blur-md hover:shadow-[0_0_30px_rgba(34,197,94,0.4)] transition-all duration-300 hover:scale-[1.05] hover:border-green-400/50 cursor-pointer group"
-              onClick={() => router.push('/db-chat')}
-            >
-              <CardContent className="p-4 text-center">
-                <div className="w-14 h-14 bg-gradient-to-br from-green-500 to-emerald-500 rounded-xl flex items-center justify-center mx-auto mb-3 shadow-lg group-hover:shadow-[0_0_20px_rgba(34,197,94,0.5)] transition-all duration-300">
-                  <Database className="w-6 h-6 text-white" />
-                </div>
-                <h3 className="font-semibold text-white mb-1">Database Chat</h3>
-                <p className="text-xs text-green-200/70">Query your database</p>
-              </CardContent>
-            </Card>
-
-            {/* Summarizer Tool */}
-            <Card
-              className="shadow-lg border border-orange-500/30 bg-gradient-to-br from-orange-900/40 to-red-900/40 backdrop-blur-md hover:shadow-[0_0_30px_rgba(249,115,22,0.4)] transition-all duration-300 hover:scale-[1.05] hover:border-orange-400/50 cursor-pointer group"
-              onClick={() => router.push('/summarizer')}
-            >
-              <CardContent className="p-4 text-center">
-                <div className="w-14 h-14 bg-gradient-to-br from-orange-500 to-red-500 rounded-xl flex items-center justify-center mx-auto mb-3 shadow-lg group-hover:shadow-[0_0_20px_rgba(249,115,22,0.5)] transition-all duration-300">
-                  <FileText className="w-6 h-6 text-white" />
-                </div>
-                <h3 className="font-semibold text-white mb-1">Summarizer</h3>
-                <p className="text-xs text-orange-200/70">Summarize content</p>
-              </CardContent>
-            </Card>
-
-            {/* Flowchart Generator Tool */}
-            <Card
-              className="shadow-lg border border-yellow-500/30 bg-gradient-to-br from-yellow-900/40 to-orange-900/40 backdrop-blur-md hover:shadow-[0_0_30px_rgba(234,179,8,0.4)] transition-all duration-300 hover:scale-[1.05] hover:border-yellow-400/50 cursor-pointer group"
-              onClick={() => router.push('/flowchart-generator')}
-            >
-              <CardContent className="p-4 text-center">
-                <div className="w-14 h-14 bg-gradient-to-br from-yellow-500 to-orange-500 rounded-xl flex items-center justify-center mx-auto mb-3 shadow-lg group-hover:shadow-[0_0_20px_rgba(234,179,8,0.5)] transition-all duration-300">
-                  <Zap className="w-6 h-6 text-white" />
-                </div>
-                <h3 className="font-semibold text-white mb-1">Flowchart Generator</h3>
-                <p className="text-xs text-yellow-200/70">Create visual flowcharts</p>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Chat Interface */}
-          <div className="lg:col-span-2">
-            <Card className="h-[calc(100vh-200px)] flex flex-col shadow-2xl border border-white/10 bg-black/50 backdrop-blur-xl rounded-2xl overflow-hidden">
-              <CardHeader className="pb-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <MessageCircle className="w-5 h-5 text-indigo-600" />
-                    <CardTitle className="text-xl text-white">Chat Interface</CardTitle>
-                  </div>
-                  <Badge variant="secondary" className="bg-indigo-500/20 text-indigo-300 border-indigo-500/30">
-                    {chatHistory.length} messages
-                  </Badge>
-                </div>
-                <CardDescription className="text-indigo-300/60">Ask questions to different AI engines</CardDescription>
-              </CardHeader>
-
-              {/* Chat Messages */}
-              <div className="flex-1 overflow-hidden">
-                <ScrollArea className="h-full px-6">
-                  <div className="flex flex-col justify-end min-h-full space-y-6 py-4">
-                    {chatHistory.length === 0 ? (
-                      <div className="text-center text-indigo-300/70 py-16 bounce-in">
-                        <div className="w-24 h-24 bg-gradient-to-r from-indigo-500/20 to-purple-500/20 rounded-full flex items-center justify-center mx-auto mb-6">
-                          <Bot className="w-12 h-12 text-indigo-400" />
-                        </div>
-                        <h3 className="text-lg font-medium mb-2 text-white">Start a conversation</h3>
-                        <p className="text-sm">Ask your first question to begin chatting with AI</p>
-                      </div>
-                    ) : (
-                      chatHistory.filter(chat => chat && chat.id).map((chat, index) => (
-                        <div key={chat.id} className="space-y-4" style={{ animationDelay: `${index * 0.1}s` }}>
-                          {/* User Message */}
-                          <div className="flex gap-3 slide-in-right message-hover">
-                            <Avatar className="w-8 h-8 flex-shrink-0">
-                              <AvatarFallback className="bg-indigo-100 text-indigo-600">
-                                <User className="w-4 h-4" />
-                              </AvatarFallback>
-                            </Avatar>
-                            <div className="flex-1 space-y-2">
-                              <div className="flex items-center gap-2">
-                                <span className="text-sm font-medium text-indigo-600">You</span>
-                                <span className="text-xs text-muted-foreground">
-                                  {chat.timestamp ? new Date(chat.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
-                                </span>
-                              </div>
-                              <div className="bg-indigo-500/20 rounded-2xl rounded-tl-sm px-4 py-3 max-w-[85%] message-hover">
-                                <p className="text-sm text-indigo-100 break-words">{chat.question || 'No question'}</p>
-                              </div>
-                            </div>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => deleteSpecificChat(chat.id)}
-                              className="opacity-0 hover:opacity-100 transition-all duration-300 h-8 w-8 p-0 text-gray-400 hover:text-red-500 hover:scale-110"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </Button>
-                          </div>
-
-                          {/* AI Response */}
-                          <div className="flex gap-3 slide-in-left message-hover" style={{ animationDelay: `${index * 0.1 + 0.2}s` }}>
-                            <Avatar className="w-8 h-8 flex-shrink-0">
-                              <AvatarFallback className="bg-purple-100 text-purple-600">
-                                <Bot className="w-4 h-4" />
-                              </AvatarFallback>
-                            </Avatar>
-                            <div className="flex-1 space-y-2">
-                              <div className="flex items-center gap-2">
-                                <span className="text-sm font-medium text-purple-600">AI Assistant</span>
-                                <Badge variant="outline" className="text-xs bg-purple-50 border-purple-200 text-purple-700">
-                                  {getModelIcon(chat.engine)} {getModelName(chat.engine)}
-                                </Badge>
-                              </div>
-                              <div className="bg-purple-500/20 rounded-2xl rounded-tl-sm px-4 py-3 max-w-[85%] message-hover">
-                                <p className="text-sm text-purple-100 whitespace-pre-wrap break-words">{chat.answer || 'No response received'}</p>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                    <div ref={chatEndRef} />
-                  </div>
-                </ScrollArea>
-              </div>
-
-              {/* Input Section - Fixed */}
-              <div className="border-t border-white/10 bg-gradient-to-r from-black/40 via-indigo-950/20 to-black/40 p-5 transition-all duration-300">
-                <div className="space-y-3">
-                  {/* Model Selection */}
-                  <div className="flex flex-wrap gap-3 items-center">
-                    <Select value={selectedEngine} onValueChange={setSelectedEngine}>
-                      <SelectTrigger className="w-72 h-11 bg-white/5 border-white/20 text-white rounded-xl transition-all duration-300 hover:border-indigo-400/50 hover:bg-white/10 focus:ring-indigo-500">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {engines.map(engine => (
-                          <SelectItem key={engine} value={engine} className="transition-all duration-200 hover:bg-indigo-50">
-                            {getModelIcon(engine)} {engine}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        id="use-history"
-                        checked={useHistory}
-                        onChange={(e) => setUseHistory(e.target.checked)}
-                        className="rounded border-indigo-500/50 text-indigo-400 focus:ring-indigo-500 transition-all duration-200 hover:scale-110 bg-transparent"
-                      />
-                      <Label htmlFor="use-history" className="text-sm font-medium cursor-pointer transition-colors hover:text-indigo-300 text-indigo-200/80">Use History</Label>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <Label htmlFor="max-history" className="text-sm font-medium text-indigo-200/80">Max History:</Label>
-                      <Input
-                        id="max-history"
-                        type="number"
-                        min="1"
-                        max="50"
-                        value={maxHistory}
-                        onChange={(e) => setMaxHistory(parseInt(e.target.value) || 10)}
-                        className="w-16 h-10 border-white/20 bg-white/5 text-white transition-all duration-300 hover:border-indigo-400/50 focus:ring-indigo-500"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Message Input */}
-                  <div className="flex gap-2">
-                    <Textarea
-                      placeholder="Ask your question..."
-                      value={currentMessage}
-                      onChange={(e) => setCurrentMessage(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault()
-                          handleSendMessage()
-                        }
-                      }}
-                      className="flex-1 min-h-[60px] max-h-[120px] resize-none border-white/20 bg-white/5 text-white placeholder:text-white/40 focus:border-indigo-500 focus:ring-indigo-500 rounded-xl transition-all duration-300 focus:bg-white/10 focus:shadow-lg"
-                    />
-                    <Button
-                      onClick={handleSendMessage}
-                      disabled={isLoading || !currentMessage.trim()}
-                      className="px-8 h-[60px] bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-500 hover:via-purple-500 hover:to-pink-500 text-white shadow-lg shadow-indigo-500/30 rounded-xl transition-all duration-300 hover:scale-[1.03] hover:shadow-xl hover:shadow-purple-500/30 active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {isLoading ? (
-                        <Loader2 className="w-5 h-5 animate-spin" />
-                      ) : (
-                        <Send className="w-5 h-5 transition-transform duration-200 group-hover:translate-x-1" />
-                      )}
-                    </Button>
-                  </div>
-                </div>
-
-                {error && (
-                  <Alert className="mt-4 border-red-200 bg-red-50 slide-up">
-                    <AlertDescription className="text-red-800">
-                      {error}
-                    </AlertDescription>
-                  </Alert>
-                )}
-              </div>
-            </Card>
-          </div>
-
-          {/* History Sidebar */}
-          <div className="lg:col-span-1">
-            <Card className="h-[calc(100vh-200px)] flex flex-col shadow-2xl border border-white/10 bg-black/50 backdrop-blur-xl rounded-2xl overflow-hidden transition-all duration-300 hover:shadow-[0_0_40px_rgba(99,102,241,0.15)]">
-              <CardHeader className="pb-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <History className="w-5 h-5 text-indigo-600 transition-transform duration-300 hover:scale-110" />
-                    <CardTitle className="text-xl text-white">Chat History</CardTitle>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={deleteHistory}
-                    disabled={chatHistory.length === 0}
-                    className="text-indigo-300/60 hover:text-red-400 hover:bg-red-500/10 border-white/20 transition-all duration-300 hover:scale-[1.05]"
+              ) : (
+                filteredHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    className="group rounded-lg border border-white/[0.07] bg-white/[0.02] p-3 transition-colors hover:border-white/[0.12] hover:bg-white/[0.04]"
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </Button>
-                </div>
-                <CardDescription className="text-indigo-300/60">
-                  {chatHistory.length} conversation{chatHistory.length !== 1 ? 's' : ''}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex-1 p-0">
-                <ScrollArea className="h-full px-4">
-                  <div className="space-y-3 py-4">
-                    {chatHistory.length === 0 ? (
-                      <div className="text-center text-indigo-300/60 py-8 bounce-in">
-                        <Clock className="w-12 h-12 mx-auto mb-3 opacity-50" />
-                        <p className="text-sm">No chat history yet</p>
-                        <p className="text-xs mt-1">Start chatting to see your history</p>
-                      </div>
-                    ) : (
-                      chatHistory.filter(chat => chat && chat.id).map((chat, index) => (
-                        <Card key={chat.id} className="p-4 hover:shadow-md transition-all duration-300 hover:scale-[1.02] cursor-pointer border border-white/10 bg-white/5 message-hover overflow-hidden" style={{ animationDelay: `${index * 0.1}s` }}>
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <Badge variant="secondary" className="text-xs bg-gradient-to-r from-indigo-500/20 to-purple-500/20 border-0 text-indigo-300">
-                                {getModelIcon(chat.engine)} {getModelName(chat.engine)}
-                              </Badge>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => deleteSpecificChat(chat.id)}
-                                className="h-6 w-6 p-0 opacity-0 hover:opacity-100 text-gray-400 hover:text-red-500 transition-all duration-300 hover:scale-110"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </Button>
-                            </div>
-                            <div className="space-y-2">
-                              <p className="text-sm font-medium text-white line-clamp-2 leading-relaxed break-words">
-                                {chat.question || 'No question'}
-                              </p>
-                              <p className="text-xs text-indigo-200/60 line-clamp-2 leading-relaxed break-words">
-                                {chat.answer || 'No response'}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-1 text-xs text-indigo-300/50">
-                              <Clock className="w-3 h-3" />
-                              {chat.timestamp ? new Date(chat.timestamp).toLocaleString() : 'No timestamp'}
-                            </div>
-                          </div>
-                        </Card>
-                      ))
-                    )}
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="line-clamp-2 text-xs font-medium text-zinc-100">
+                        {item.question}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => deleteSpecificChat(item.id)}
+                        aria-label="Delete exchange"
+                        className="shrink-0 rounded p-1 text-zinc-500 opacity-0 transition-opacity hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[11px] text-zinc-500">
+                      {stripMarkdown(item.answer)}
+                    </p>
+                    <div className="mt-2 flex items-center justify-between text-[10px] text-zinc-500">
+                      <span className="font-mono">{formatEngineLabel(item.engine)}</span>
+                      <span>{getMessageTime(item)}</span>
+                    </div>
                   </div>
-                </ScrollArea>
-              </CardContent>
-            </Card>
+                ))
+              )}
+            </div>
+          </SheetContent>
+        </Sheet>
+      }
+    >
+      <div className="flex h-full flex-col">
+        {/* Scrollable Chat Stream */}
+        <div className="flex-1 overflow-y-auto">
+          <div className="mx-auto flex min-h-full max-w-3xl flex-col px-4 py-6 lg:px-6">
+            {chatHistory.length === 0 ? (
+              <div className="my-auto py-12 text-center">
+                <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-2xl border border-indigo-500/20 bg-indigo-500/10">
+                  <Sparkles className="h-5 w-5 text-indigo-400" />
+                </div>
+                <h2 className="text-xl font-semibold tracking-tight text-white">
+                  What are we working on, {user.username}?
+                </h2>
+                <p className="mx-auto mt-2 max-w-md text-sm text-zinc-400">
+                  Ask anything below, or pick a prompt to get started. Context history is{' '}
+                  {useHistory ? `on (last ${maxHistory} turns)` : 'turned off'}.
+                </p>
+
+                <div className="mx-auto mt-8 grid max-w-2xl grid-cols-1 gap-2.5 text-left sm:grid-cols-2">
+                  {STARTER_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => handleSendMessage(prompt)}
+                      className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3 text-sm text-zinc-300 transition-colors hover:border-indigo-500/40 hover:bg-white/[0.05] hover:text-white"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-7 pb-4">
+                {chatHistory.map((chat) => (
+                  <article key={chat.id} className="group space-y-4">
+                    {/* User Message */}
+                    <div className="flex justify-end">
+                      <div className="max-w-[85%] rounded-2xl rounded-tr-sm border border-indigo-500/25 bg-indigo-600/20 px-4 py-2.5 text-sm leading-relaxed text-zinc-100">
+                        <p className="whitespace-pre-wrap break-words">{chat.question}</p>
+                      </div>
+                    </div>
+
+                    {/* Assistant Response */}
+                    <div className="flex items-start gap-3">
+                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#141418]">
+                        <Bot className="h-3.5 w-3.5 text-indigo-400" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1 flex items-center gap-2 text-xs text-zinc-500">
+                          <span className="font-medium text-zinc-300">AI Mitra</span>
+                          {chat.engine && (
+                            <span className="rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                              {formatEngineLabel(chat.engine)}
+                            </span>
+                          )}
+                          <span>{getMessageTime(chat)}</span>
+                        </div>
+                        <MarkdownText content={chat.answer} />
+                        <div className="mt-2 flex items-center gap-1 opacity-70 transition-opacity group-hover:opacity-100">
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(chat.id, chat.answer)}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+                          >
+                            {copiedId === chat.id ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-400" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                Copy
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteSpecificChat(chat.id)}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-zinc-500 transition-colors hover:bg-red-500/10 hover:text-red-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+
+                {isLoading && (
+                  <div className="flex items-start gap-3">
+                    <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#141418]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                    </div>
+                    <div className="pt-1 text-sm text-zinc-400">Thinking with {formatEngineLabel(selectedEngine)}...</div>
+                  </div>
+                )}
+                <div ref={chatEndRef} />
+              </div>
+            )}
           </div>
         </div>
-      </main>
-    </div >
+
+        {/* Sticky Composer */}
+        <div className="shrink-0 border-t border-white/[0.06] bg-[#09090b]/90 px-4 py-3.5 backdrop-blur-md lg:px-6">
+          <div className="mx-auto max-w-3xl">
+            {error && (
+              <div className="mb-2.5 flex items-center justify-between gap-3 rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                <span className="truncate">{error}</span>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  className="shrink-0 text-red-200 hover:underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            <div className="rounded-2xl border border-white/[0.1] bg-[#111114] p-2 shadow-lg shadow-black/30 focus-within:border-indigo-500/50">
+              <Textarea
+                value={currentMessage}
+                onChange={(e) => setCurrentMessage(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    handleSendMessage()
+                  }
+                }}
+                placeholder="Ask a question... (Enter to send, Shift+Enter for new line)"
+                rows={1}
+                className="max-h-40 min-h-[44px] resize-none border-0 bg-transparent px-2.5 py-2 text-sm text-white shadow-none placeholder:text-zinc-500 focus-visible:ring-0"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 pt-1">
+                <div className="flex items-center gap-1.5">
+                  <Select value={selectedEngine} onValueChange={setSelectedEngine}>
+                    <SelectTrigger className="h-8 w-auto min-w-[175px] max-w-[260px] border-white/[0.08] bg-white/[0.03] px-2.5 font-mono text-[11px] text-zinc-200 hover:bg-white/[0.06] focus:ring-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="border-white/[0.1] bg-[#141418] text-zinc-100">
+                      {engines.map((engine) => (
+                        <SelectItem key={engine} value={engine} className="font-mono text-xs">
+                          {engine}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 gap-1.5 px-2.5 text-xs text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">
+                          {useHistory ? `Memory (${maxHistory})` : 'No memory'}
+                        </span>
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-64 border-white/[0.1] bg-[#141418] p-4 text-zinc-100">
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <Label htmlFor="use-history-switch" className="text-xs font-medium text-white">
+                              Use chat memory
+                            </Label>
+                            <p className="text-[11px] text-zinc-500">Send prior turns as context</p>
+                          </div>
+                          <Switch
+                            id="use-history-switch"
+                            checked={useHistory}
+                            onCheckedChange={setUseHistory}
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="max-history-input" className="text-xs text-zinc-300">
+                            Max turns (1–50)
+                          </Label>
+                          <Input
+                            id="max-history-input"
+                            type="number"
+                            min={1}
+                            max={50}
+                            disabled={!useHistory}
+                            value={maxHistory}
+                            onChange={(e) =>
+                              setMaxHistory(Math.min(50, Math.max(1, parseInt(e.target.value, 10) || 10)))
+                            }
+                            className="h-8 border-white/[0.1] bg-[#09090b] text-xs text-white"
+                          />
+                        </div>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                </div>
+
+                <Button
+                  size="icon"
+                  onClick={() => handleSendMessage()}
+                  disabled={isLoading || !currentMessage.trim()}
+                  aria-label="Send message"
+                  className="h-8 w-8 rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:bg-white/[0.08] disabled:text-zinc-500"
+                >
+                  {isLoading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ArrowUp className="h-4 w-4" />
+                  )}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </AppShell>
   )
 }
