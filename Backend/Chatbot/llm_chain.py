@@ -1,143 +1,125 @@
-import os
-from dotenv import load_dotenv
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+"""Chat models for the /ask endpoint.
+
+``MODELS`` maps the model id sent by the frontend to its provider. Only ids
+listed there can be requested; add new ids here when a provider releases them
+(and remove the ones a provider retires - a retired id fails at request time).
+"""
+
+import logging
+
+from config import GEMINI_KEY, GROQ_KEY, OLLAMA_BASE_URL, OLLAMA_ENABLED
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.output_parsers import StrOutputParser
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
 from langchain_ollama import ChatOllama
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.messages import HumanMessage, AIMessage
-from typing import List, Dict
 
-load_dotenv()
+log = logging.getLogger(__name__)
 
-groq_key = os.getenv("GROQ_KEY")
-os.environ["GROQ_API_KEY"] = groq_key
-gemini_api_key = os.getenv("GEMINI_KEY")
+REQUEST_TIMEOUT_SECONDS = 90
 
-prompt_with_history = ChatPromptTemplate.from_messages([
-    ("system", """You are a helpful AI assistant with access to our conversation history. 
+MODELS: dict[str, str] = {
+    # default model sent by the frontend
+    "gemini-3.1-flash-lite-preview": "gemini",
+    "gemini-2.5-flash-lite": "gemini",
+    "openai/gpt-oss-20b": "groq",
+    "openai/gpt-oss-120b": "groq",
+}
+# Only offered when OLLAMA_ENABLED is set: they need a reachable Ollama server.
+OLLAMA_MODELS: dict[str, str] = {
+    "llama3.2:latest": "ollama",
+    "gemma3:1b": "ollama",
+}
 
-    IMPORTANT INSTRUCTIONS:
-    - Use the conversation history to provide contextual and relevant responses
-    - Reference previous messages when appropriate (e.g., "As we discussed earlier...")
-    - Maintain consistency with information shared in previous exchanges
-    - Build upon previous topics naturally
-    - If the user refers to something from earlier, acknowledge and respond appropriately
-    - Keep your responses conversational and show that you remember our chat
+SYSTEM_PROMPT = """You are a helpful AI assistant with access to our conversation history.
 
-    The conversation history shows our previous exchanges in chronological order."""),
-    MessagesPlaceholder(variable_name="chat_history"),
-    ("human", "{question}")
-])
+IMPORTANT INSTRUCTIONS:
+- Use the conversation history to provide contextual and relevant responses
+- Reference previous messages when appropriate (e.g., "As we discussed earlier...")
+- Maintain consistency with information shared in previous exchanges
+- Build upon previous topics naturally
+- If the user refers to something from earlier, acknowledge and respond appropriately
+- Keep your responses conversational and show that you remember our chat
 
-# Simple prompt without history (fallback)
-simple_prompt = ChatPromptTemplate.from_messages([
-    ("system", "You are a helpful assistant. Please respond carefully and thoughtfully."),
-    ("user", "Question: {question}")
-])
+The conversation history shows our previous exchanges in chronological order."""
 
 
-def format_chat_history(chat_history: List[Dict]) -> List:
+class ModelError(Exception):
+    """Base class for model selection problems."""
+
+
+class UnknownModelError(ModelError):
+    def __init__(self, model: str):
+        super().__init__(f"Unknown engine: '{model}'.")
+        self.model = model
+
+
+class ModelNotConfiguredError(ModelError):
+    def __init__(self, setting: str):
+        super().__init__(setting)
+        self.setting = setting
+
+
+def _gemini(model: str):
+    if not GEMINI_KEY:
+        raise ModelNotConfiguredError("GEMINI_KEY")
+    return ChatGoogleGenerativeAI(model=model, google_api_key=GEMINI_KEY, timeout=REQUEST_TIMEOUT_SECONDS)
+
+
+def _groq(model: str):
+    if not GROQ_KEY:
+        raise ModelNotConfiguredError("GROQ_KEY")
+    return ChatGroq(model=model, api_key=GROQ_KEY, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=2)
+
+
+def _ollama(model: str):
+    return ChatOllama(model=model, base_url=OLLAMA_BASE_URL, timeout=REQUEST_TIMEOUT_SECONDS)
+
+
+_PROVIDERS = {"gemini": _gemini, "groq": _groq, "ollama": _ollama}
+
+
+def available_models() -> dict[str, str]:
+    """Model ids currently accepted by /ask, mapped to their provider."""
+    models = dict(MODELS)
+    if OLLAMA_ENABLED:
+        models.update(OLLAMA_MODELS)
+    return models
+
+
+def get_chain(model: str):
+    """Model id -> callable chat chain that returns the answer as text.
+
+    Raises UnknownModelError for ids outside the registry and
+    ModelNotConfiguredError when the provider's API key is missing.
     """
-    Convert chat history from database format to LangChain message format.
+    provider = available_models().get(model)
+    if provider is None:
+        raise UnknownModelError(model)
+    return _PROVIDERS[provider](model) | StrOutputParser()
 
-    Args:
-        chat_history: List of chat records with 'question' and 'answer' keys
 
-    Returns:
-        List of LangChain message objects in chronological order
-    """
-    messages = []
-
-    print(f"🔍 Formatting {len(chat_history)} chat history entries")
-
-    for i, chat in enumerate(chat_history):
-        if chat.get('question'):
-            messages.append(HumanMessage(content=chat['question']))
-            print(f"  📝 Human[{i}]: {chat['question'][:50]}...")
-        if chat.get('answer'):
-            messages.append(AIMessage(content=chat['answer']))
-            print(f"  🤖 AI[{i}]: {chat['answer'][:50]}...")
-
-    print(f"✅ Formatted {len(messages)} total messages")
+def format_chat_history(chat_history: list[dict]) -> list[BaseMessage]:
+    """Turn stored (question, answer) pairs into chat messages, oldest first."""
+    messages: list[BaseMessage] = []
+    for chat in chat_history:
+        if chat.get("question"):
+            messages.append(HumanMessage(content=chat["question"]))
+        if chat.get("answer"):
+            messages.append(AIMessage(content=chat["answer"]))
     return messages
 
 
-def get_chain_with_history(engine: str):
+def invoke_with_history(chain, question: str, chat_history: list[dict]) -> str:
+    """Ask the model one question with the given history as context.
+
+    Any provider or network error propagates to the caller, which turns it
+    into an error response instead of storing an empty answer.
     """
-    Create a chain that can handle conversation history.
-    """
-    try:
-        # Initialize the appropriate LLM
-        if engine in ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]:
-            llm = ChatGroq(model=engine, streaming=True)
-        elif engine in ["gemini-2.5-flash-lite"]:
-            llm = ChatGoogleGenerativeAI(model=engine, google_api_key=gemini_api_key)
-        elif engine in ["llama3.2:latest", "gemma3:1b"]:
-            llm = ChatOllama(model=engine)
-        else:
-            print(f"❌ No match found for engine: '{engine}'")
-            raise ValueError(f"Unknown engine: '{engine}'.")
-
-        # Create chain with history support
-        output_parser = StrOutputParser()
-        chain = prompt_with_history | llm | output_parser
-
-        print(f"✅ History-aware chain created successfully for {engine}")
-        return chain
-
-    except ImportError as e:
-        print(f"❌ Import error for {engine}: {e}")
-        raise ImportError(f"Required library not installed for {engine}: {e}")
-    except Exception as e:
-        print(f"❌ Chain creation error for {engine}: {e}")
-        raise Exception(f"Failed to create chain for {engine}: {e}")
-
-
-
-def invoke_with_history(chain, question: str, chat_history: List[Dict]) -> str:
-    """
-    Invoke the chain with conversation history.
-
-    Args:
-        chain: The LangChain chain object
-        question: Current user question
-        chat_history: List of previous chat exchanges (in chronological order)
-
-    Returns:
-        AI response string
-    """
-    try:
-        print(f"🚀 Invoking chain with question: {question[:100]}...")
-        print(f"📚 Using {len(chat_history)} previous exchanges for context")
-
-        # Format chat history for the chain
-        formatted_history = format_chat_history(chat_history)
-
-        print(f"🔗 Total formatted messages: {len(formatted_history)}")
-
-        # Build the complete conversation context
-        conversation_data = {
-            "question": question,
-            "chat_history": formatted_history
-        }
-
-        print(f"💭 Sending to AI with full context...")
-
-        # Invoke the chain with history
-        response = chain.invoke(conversation_data)
-
-        print(f"✅ Received response: {response[:100]}...")
-        return response
-
-    except Exception as e:
-        print(f"❌ Error invoking chain with history: {e}")
-        print(f"🔍 Error details: {str(e)}")
-
-        # Fallback to simple invocation without history
-        try:
-            print("⚠️ Falling back to simple chain without history...")
-
-        except Exception as fallback_error:
-            print(f"❌ Fallback also failed: {fallback_error}")
-            raise e
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        *format_chat_history(chat_history),
+        HumanMessage(content=question),
+    ]
+    response = chain.invoke(messages)
+    return str(response).strip()

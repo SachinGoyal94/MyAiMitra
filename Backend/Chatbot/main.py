@@ -1,38 +1,71 @@
-from fastapi import FastAPI, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from jose import jwt, JWTError
-from passlib.context import CryptContext
-from datetime import datetime, timedelta
-from sqlalchemy.orm import Session
-from database import SessionLocal, Base, engine
-from models import User, ChatHistory
-from llm_chain import get_chain_with_history, invoke_with_history
+"""NexaGen chatbot API: user accounts and a chat endpoint with stored history.
+
+Run locally:            uvicorn main:app --port 8000
+Production (Azure):     gunicorn main:app --worker-class uvicorn.workers.UvicornWorker
+Interactive API docs:   /docs
+"""
+
+import ipaddress
+import logging
 import os
-from dotenv import load_dotenv
-from typing import Optional
+import re
+from contextlib import asynccontextmanager
 
-load_dotenv()
+from config import (
+    CORS_ORIGINS,
+    LOG_LEVEL,
+    LOGIN_RATE_LIMIT,
+    MAX_HISTORY_TURNS,
+    MAX_QUESTION_LENGTH,
+    REGISTER_RATE_LIMIT,
+)
+from database import SessionLocal, init_db
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from llm_chain import (
+    ModelNotConfiguredError,
+    UnknownModelError,
+    available_models,
+    get_chain,
+    invoke_with_history,
+)
+from models import ChatHistory, User
+from pydantic import BaseModel
+from ratelimit import RateLimiter
+from security import create_access_token, decode_access_token, hash_password, verify_password
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-SECRET_KEY = os.getenv("SECRET_KEY", "secret")
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60
+logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("chatbot")
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+USERNAME_RULE = "Username must be 3-32 characters: letters, digits, dot, underscore or hyphen."
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_LENGTH = 128
 
-Base.metadata.create_all(bind=engine)
+login_limiter = RateLimiter(LOGIN_RATE_LIMIT)
+register_limiter = RateLimiter(REGISTER_RATE_LIMIT)
 
-app = FastAPI()
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    log.info("Chatbot service started")
+    yield
+
+
+app = FastAPI(title="NexaGen Chatbot API", version="2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
 def get_db():
@@ -43,36 +76,14 @@ def get_db():
         db.close()
 
 
-def get_password_hash(password: str):
-    # Encode and truncate to 72 bytes (bcrypt limit)
-    return pwd_context.hash(password.encode('utf-8')[:72])
-
-
-def verify_password(plain_password: str, hashed_password: str):
-    # Apply same truncation during verification
-    return pwd_context.verify(plain_password.encode('utf-8')[:72], hashed_password)
-
-
-
-def create_access_token(data: dict, expires_delta: timedelta | None = None):
-    to_encode = data.copy()
-    expire = datetime.utcnow() + (expires_delta or timedelta(minutes=15))
-    to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-
-
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            raise credentials_exception
-    except JWTError:
+    username = decode_access_token(token)
+    if username is None:
         raise credentials_exception
     user = db.query(User).filter(User.username == username).first()
     if user is None:
@@ -80,113 +91,159 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     return user
 
 
+def client_ip(request: Request) -> str:
+    """Visitor IP for rate limiting.
+
+    Azure and Hugging Face terminate TLS in front of this app and pass the
+    original address in X-Forwarded-For. The limit is a soft, per-worker guard,
+    so the first forwarded address is good enough.
+    """
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass  # malformed header: fall back to the direct peer
+    return request.client.host if request.client else "unknown"
+
+
+# ------------------------------------------------------------------ health
+@app.get("/health")
+def health(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        database = "up"
+    except Exception:
+        log.exception("Database health check failed")
+        database = "down"
+    return {
+        "status": "healthy" if database == "up" else "degraded",
+        "service": "chatbot",
+        "database": database,
+    }
+
+
+@app.get("/models")
+def models():
+    """The engines `/ask` accepts, so the page can offer exactly these and nothing retired."""
+    return {"models": list(available_models())}
+
+
+# ------------------------------------------------------------------ accounts
 class RegisterUser(BaseModel):
     username: str
     password: str
 
-@app.get("/health", status_code=status.HTTP_200_OK)
-def health_check():
-    return {"status": "healthy"}
+
 @app.post("/register")
-def register(user: RegisterUser, db: Session = Depends(get_db)):
-    existing = db.query(User).filter(User.username == user.username).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="Username already exists")
-    hashed_pw = get_password_hash(user.password)
-    new_user = User(username=user.username, hashed_password=hashed_pw)
-    db.add(new_user)
-    db.commit()
+def register(payload: RegisterUser, request: Request, db: Session = Depends(get_db)):
+    if not register_limiter.allow(client_ip(request)):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Too many registration attempts. Please try again later."
+        )
+
+    username = payload.username.strip()
+    if not USERNAME_PATTERN.fullmatch(username):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, USERNAME_RULE)
+    if not PASSWORD_MIN_LENGTH <= len(payload.password) <= PASSWORD_MAX_LENGTH:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Password must be {PASSWORD_MIN_LENGTH}-{PASSWORD_MAX_LENGTH} characters.",
+        )
+    if db.query(User.id).filter(User.username == username).first():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Username already exists")
+
+    db.add(User(username=username, hashed_password=hash_password(payload.password)))
+    try:
+        db.commit()
+    except IntegrityError:  # two requests racing for the same username
+        db.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Username already exists") from None
     return {"message": "Registered successfully"}
 
 
 @app.post("/token")
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.username == form_data.username).first()
+def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    if not login_limiter.allow(client_ip(request)):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many login attempts. Please try again in a minute.")
+
+    user = db.query(User).filter(User.username == form_data.username.strip()).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
-        raise HTTPException(status_code=400, detail="Incorrect username or password")
-    access_token = create_access_token(
-        data={"sub": user.username},
-        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    )
-    return {"access_token": access_token, "token_type": "bearer"}
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Incorrect username or password")
+    return {"access_token": create_access_token(user.username), "token_type": "bearer"}
 
 
+# ------------------------------------------------------------------ chat
 class AskPrompt(BaseModel):
     question: str
     engine: str
-    use_history: Optional[bool] = True
-    max_history: Optional[int] = 10
+    use_history: bool = True
+    max_history: int = 10
 
 
 @app.post("/ask")
-def ask(req: AskPrompt, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    try:
-        print(f"🚩 Received engine: '{req.engine}'")
-        print(f"📚 Use history: {req.use_history}")
-        print(f"👤 User ID: {user.id}")
-
-        if req.use_history:
-            chat_history_records = (
-                db.query(ChatHistory)
-                .filter(ChatHistory.user_id == user.id)
-                .order_by(ChatHistory.created_at.asc())  # ✅ OLDEST FIRST
-                .all()
-            )
-
-            recent_records = chat_history_records[-(req.max_history or 10):] if len(chat_history_records) > (req.max_history or 10) else chat_history_records
-
-            chat_history = [
-                {"question": record.question, "answer": record.answer}
-                for record in recent_records
-            ]
-
-            print(f"📖 Retrieved {len(chat_history)} previous chat exchanges")
-            print(f"📝 Chat history preview: {chat_history[-2:] if chat_history else 'No history'}")
-
-            chain = get_chain_with_history(req.engine)
-
-            answer = invoke_with_history(chain, req.question, chat_history)
-
-        else:
-            print("🔥 Using simple chain without history")
-
-        chat = ChatHistory(
-            user_id=user.id,
-            question=req.question,
-            answer=answer
-        )
-        db.add(chat)
-        db.commit()
-        print(f"💾 Saved new chat to database")
-
-        return {"answer": answer, "used_history": req.use_history}
-
-    except Exception as e:
-        print(f"❌ Error in ask endpoint: {str(e)}")
-        import traceback
-        print(f"🔍 Full traceback: {traceback.format_exc()}")
+def ask(payload: AskPrompt, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Question cannot be empty.")
+    if len(question) > MAX_QUESTION_LENGTH:
         raise HTTPException(
-            status_code=500,
-            detail=f"Failed to process request: {str(e)}"
+            status.HTTP_400_BAD_REQUEST, f"Question is too long (max {MAX_QUESTION_LENGTH} characters)."
         )
+    turns = min(max(payload.max_history, 1), MAX_HISTORY_TURNS)
+
+    history: list[dict] = []
+    if payload.use_history:
+        # Newest N exchanges in SQL, then reversed to chronological order.
+        rows = (
+            db.query(ChatHistory)
+            .filter(ChatHistory.user_id == user.id)
+            .order_by(ChatHistory.created_at.desc(), ChatHistory.id.desc())
+            .limit(turns)
+            .all()
+        )
+        history = [
+            {"question": row.question, "answer": row.answer} for row in reversed(rows) if row.question and row.answer
+        ]
+
+    try:
+        answer = invoke_with_history(get_chain(payload.engine), question, history)
+    except UnknownModelError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    except ModelNotConfiguredError as exc:
+        log.error("Model provider is not configured: missing %s", exc.setting)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "This model is not available right now.") from exc
+    except Exception:
+        log.exception("Model request failed (engine=%s)", payload.engine)
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The AI model did not respond. Please try again.") from None
+    if not answer:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The AI model returned an empty response. Please try again.")
+
+    db.add(ChatHistory(user_id=user.id, question=question, answer=answer))
+    db.commit()
+    return {"answer": answer, "used_history": payload.use_history}
+
+
+# ------------------------------------------------------------------ history
+def _history_query(db: Session, user: User):
+    # created_at has whole-second precision, so id breaks ties and keeps the order stable.
+    return (
+        db.query(ChatHistory)
+        .filter(ChatHistory.user_id == user.id)
+        .order_by(ChatHistory.created_at.desc(), ChatHistory.id.desc())
+    )
 
 
 @app.get("/history")
-def history(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    chats = (
-        db.query(ChatHistory)
-        .filter(ChatHistory.user_id == user.id)
-        .order_by(ChatHistory.created_at.desc())
-        .all()
-    )
+def history(
+    limit: int = Query(500, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    chats = _history_query(db, user).offset(offset).limit(limit).all()
     return [
-        {
-            "id": c.id,
-            "question": c.question,
-            "answer": c.answer,
-            "created_at": c.created_at.isoformat()
-        }
-        for c in chats
+        {"id": c.id, "question": c.question, "answer": c.answer, "created_at": c.created_at.isoformat()} for c in chats
     ]
 
 
@@ -205,15 +262,9 @@ def history_count(db: Session = Depends(get_db), user: User = Depends(get_curren
 
 @app.delete("/history/{chat_id}")
 def delete_specific_chat(chat_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    chat = (
-        db.query(ChatHistory)
-        .filter(ChatHistory.id == chat_id, ChatHistory.user_id == user.id)
-        .first()
-    )
-
+    chat = db.query(ChatHistory).filter(ChatHistory.id == chat_id, ChatHistory.user_id == user.id).first()
     if not chat:
-        raise HTTPException(status_code=404, detail="Chat not found")
-
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Chat not found")
     db.delete(chat)
     db.commit()
     return {"message": "Chat deleted successfully"}
@@ -221,7 +272,5 @@ def delete_specific_chat(chat_id: int, db: Session = Depends(get_db), user: User
 
 if __name__ == "__main__":
     import uvicorn
-    import os
-    
-    port = int(os.environ.get("PORT", 10000))
-    uvicorn.run("main:app", host="0.0.0.0", port=port)
+
+    uvicorn.run("main:app", host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
