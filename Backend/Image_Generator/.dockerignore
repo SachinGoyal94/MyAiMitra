@@ -1,0 +1,20 @@
+# Keep secrets, tests and local clutter out of the image.
+.env
+.env.*
+!.env.example
+tests/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv*
+venv/
+antenv/
+.idea/
+.vscode/
+generated_flowcharts/
+*.log
+requirements.in
+.python-version

@@ -1,0 +1,71 @@
+# Lint and test every backend service on every push and pull request.
+# The deploy workflows run the same tests again right before deploying, so a commit
+# that fails here cannot reach Azure or the HF Spaces.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch replaces a run that is still waiting or going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install ruff (version from constraints.in)
+        run: python -m pip install -c constraints.in ruff
+      - name: Check code
+        run: ruff check .
+      - name: Check formatting
+        run: ruff format --check .
+
+  test:
+    name: Test ${{ matrix.service }} (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Python 3.12 is what the Azure app service runs; the HF Spaces run 3.13.
+        include:
+          - service: Backend/Chatbot
+            python: "3.12"
+          - service: Backend/Chatbot
+            python: "3.13"
+          - service: Backend/Persona_Flow/backend
+            python: "3.13"
+          - service: Backend/DB_Chat
+            python: "3.13"
+          - service: Backend/Summarizer/backend
+            python: "3.13"
+          - service: Backend/course_gen/backend
+            python: "3.13"
+          - service: Backend/flowchart_maker/mycode
+            python: "3.13"
+          - service: Backend/Image_Generator
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            ${{ matrix.service }}/requirements.txt
+            constraints.in
+      # Only the service's own lock file: proves every service stands on its own.
+      - name: Install the service's dependencies and the test tools
+        run: python -m pip install -c constraints.in -r ${{ matrix.service }}/requirements.txt pytest httpx
+      - name: Test
+        working-directory: ${{ matrix.service }}
+        run: python -m pytest tests
