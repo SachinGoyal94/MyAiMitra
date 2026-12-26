@@ -1,233 +1,193 @@
-from fastapi import FastAPI, HTTPException, Query
+"""Summarizer: summaries of YouTube videos and web pages, and blog posts written from them.
+
+Run locally:            uvicorn main:app --port 8003
+Interactive API docs:   /docs
+"""
+
+import ipaddress
+import logging
+import re
+import threading
+import time
+from collections.abc import Callable
+
+from config import (
+    CORS_ORIGINS,
+    GEMINI_KEY,
+    LOG_LEVEL,
+    MAX_SUMMARY_CHARS,
+    MAX_URL_LENGTH,
+    RAPIDAPI_KEY,
+    RATE_LIMIT,
+)
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from crewai import LLM, Agent, Task,Crew
-from crewai.tools import BaseTool
+from fastapi.responses import JSONResponse
+from sources import SourceError, fetch_page, fetch_transcript
+from writing import ModelError, ModelNotConfiguredError, get_llm, summarize, write_blog
 
-from langchain_core.prompts import PromptTemplate
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_community.document_loaders import UnstructuredURLLoader
-from langchain.chains.summarize import load_summarize_chain
-from langchain.schema import Document
-from youtube_transcript_api import YouTubeTranscriptApi
-import requests
-import os
-import uvicorn
-import datetime
-from dotenv import load_dotenv
-load_dotenv()
-GEMINI_KEY = os.getenv("GEMINI_KEY")
-RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY")
+logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("summarizer")
 
-app = FastAPI(title="AI Summarizer + Blog Writer API", version="2.1")
+LANGUAGE = re.compile(r"[a-z]{2,3}(-[a-z]{2,4})?")
 
+app = FastAPI(title="AI Summarizer + Blog Writer API", version="3.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-llm = ChatGoogleGenerativeAI(model="gemini-3.1-flash-lite-preview", google_api_key=GEMINI_KEY)
-crewai_llm = LLM(model="gemini/gemini-3.1-flash-lite-preview", api_key=GEMINI_KEY)
 
-def extract_youtube_id(url: str) -> str:
-    if "v=" in url:
-        return url.split("v=")[-1].split("&")[0]
-    elif "youtu.be/" in url:
-        return url.split("youtu.be/")[-1]
-    else:
-        raise ValueError("Invalid YouTube URL")
-
-def summarize_youtube(url: str, selected_lang: str) -> str:
-    try:
-        video_id = extract_youtube_id(url)
-        rapidapi_url = "https://youtube-transcripts.p.rapidapi.com/youtube/transcript"
-        querystring = {
-            "url": url,
-            "videoId": video_id,
-            "chunkSize": "500",
-            "text": "false",
-            "lang": selected_lang
-        }
-        headers = {
-            "x-rapidapi-key": RAPIDAPI_KEY,
-            "x-rapidapi-host": "youtube-transcripts.p.rapidapi.com"
-        }
-
-        response = requests.get(rapidapi_url, headers=headers, params=querystring)
-        response.raise_for_status()
-        transcript_data = response.json()
-
-        if isinstance(transcript_data, dict) and 'content' in transcript_data:
-            all_texts = [item['text'] for item in transcript_data['content']]
-        elif isinstance(transcript_data, list):
-            all_texts = [item['text'] for item in transcript_data]
-        else:
-            raise Exception("Unexpected transcript format")
-
-        text = " ".join(all_texts)
-    except Exception as e:
-        raise Exception(f"Failed to get YouTube transcript: {e}")
-
-    docs = [Document(page_content=text)]
-    prompt_template = """
-    Provide a comprehensive and well-structured summary for the given content (~300 words).
-    Include key points, main arguments, and important insights.
-
-    Content: {text}
-
-    Summary:
-    """
-    prompt = PromptTemplate(input_variables=["text"], template=prompt_template)
-    chain = load_summarize_chain(llm, chain_type="stuff", prompt=prompt)
-    summary = chain.run(docs)
-    return summary.strip()
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Log the real error, return a generic message (no internals to the client)."""
+    log.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
-def summarize_web(url: str) -> str:
-    try:
-        loader = UnstructuredURLLoader(
-            urls=[url],
-            ssl_verify=False,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 13_5_1)"
-            }
-        )
-        docs = loader.load()
-        text = " ".join([d.page_content for d in docs])
-    except Exception as e:
-        raise Exception(f"Failed to load webpage: {e}")
-
-    docs = [Document(page_content=text)]
-    prompt_template = """
-    Provide a comprehensive and well-structured summary for the given content (~300 words).
-    Include key points, main arguments, and important insights.
-
-    Content: {text}
-
-    Summary:
-    """
-    prompt = PromptTemplate(input_variables=["text"], template=prompt_template)
-    chain = load_summarize_chain(llm, chain_type="stuff", prompt=prompt)
-    summary = chain.run(docs)
-    return summary.strip()
-
-blog_writer=Agent(
-    role="Blog writer",
-    goal=f"Narrate compelling tech stories from a yt video or from the web ",
-    verbose=True,
-    memory=True,
-    backstory=(
-            "With a flair for simplifying complex topics, you craft"
-            "engaging narratives that captivate and educate, bringing new"
-            "discoveries to light in an accessible manner."
-        ),
-    tools=[],
-    allow_delegation=False,
-    llm=crewai_llm
-)
+# ------------------------------------------------------------------ in-memory rate limit
+_hits: dict[str, list[float]] = {}
+_hits_lock = threading.Lock()
 
 
+def allow_request(key: str, limit: int | None = None, window_seconds: float = 60.0) -> bool:
+    """Sliding-window counter per key, inside this worker process."""
+    if limit is None:
+        limit = RATE_LIMIT
+    if limit <= 0:
+        return True
+    now = time.monotonic()
+    with _hits_lock:
+        recent = [stamp for stamp in _hits.get(key, []) if now - stamp < window_seconds]
+        if len(recent) >= limit:
+            _hits[key] = recent
+            return False
+        recent.append(now)
+        _hits[key] = recent
+        if len(_hits) > 10000:
+            _hits.clear()
+    return True
+
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
+    return request.client.host if request.client else "unknown"
+
+
+# ------------------------------------------------------------------ sources
+def source_text(url: str, kind: str, language: str) -> str:
+    """What the video or page has to say. Raises SourceError when there is nothing to read."""
+    text = fetch_transcript(url, language) if kind == "youtube" else fetch_page(url)
+    if len(text) < 40:
+        raise SourceError("There is almost no text at that address to summarize.")
+    return text
+
+
+# ------------------------------------------------------------------ routes
 @app.get("/")
 def home():
     return {"message": "AI Summarizer + Blog Writer Backend Running 🚀"}
 
-@app.get("/summarize/youtube")
-async def summarize_youtube_api(url: str = Query(...), lang: str = Query("en")):
+
+@app.get("/health")
+def health():
+    return {
+        "status": "healthy",
+        "service": "summarizer",
+        "model_configured": bool(GEMINI_KEY),
+        "transcript_source": "rapidapi" if RAPIDAPI_KEY else "youtube",
+    }
+
+
+def run(
+    request: Request,
+    url: str,
+    lang: str,
+    work: Callable[[str, str], dict],
+) -> dict:
+    """What every endpoint shares: limit, validation, and errors the page can show."""
+    if not allow_request(client_ip(request)):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Please try again in a minute.")
+
+    url, lang = url.strip(), lang.strip().lower()
+    if not url or len(url) > MAX_URL_LENGTH:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A valid URL is required.")
+    if not LANGUAGE.fullmatch(lang):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "lang must be a language code such as en, hi or pt-br.")
     try:
-        result = summarize_youtube(url, lang)
-        return {"type": "youtube", "language": lang, "summary": result}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        get_llm()
+    except ModelNotConfiguredError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The AI assistant is not configured.") from exc
+
+    try:
+        return work(url, lang)
+    except (SourceError, ModelError) as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+
+
+@app.get("/summarize/youtube")
+def summarize_youtube_api(request: Request, url: str = Query(...), lang: str = Query("en")):
+    def work(url: str, lang: str) -> dict:
+        summary = summarize(source_text(url, "youtube", lang), "video transcript", lang)
+        return {"type": "youtube", "language": lang, "summary": summary}
+
+    return run(request, url, lang, work)
+
 
 @app.get("/summarize/web")
-async def summarize_web_api(url: str = Query(...)):
-    try:
-        result = summarize_web(url)
-        return {"type": "web", "summary": result}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def summarize_web_api(request: Request, url: str = Query(...), lang: str = Query("en")):
+    def work(url: str, lang: str) -> dict:
+        summary = summarize(source_text(url, "web", lang), "web page", lang)
+        return {"type": "web", "language": lang, "summary": summary}
 
+    return run(request, url, lang, work)
+
+
+def blog_work(kind: str, summary: str | None) -> Callable[[str, str], dict]:
+    """Write from the summary when the page sends one, otherwise straight from the source."""
+
+    def work(url: str, lang: str) -> dict:
+        text = (summary or "").strip()[:MAX_SUMMARY_CHARS]
+        source_kind = "summary"
+        if not text:
+            text = source_text(url, kind, lang)
+            source_kind = "video transcript" if kind == "youtube" else "web page"
+        return {"response": write_blog(text, source_kind, lang)}
+
+    return work
 
 
 @app.get("/generate-blog/youtube")
-async def generate_blog_from_youtube(
+def generate_blog_from_youtube(
+    request: Request,
     url: str = Query(...),
     lang: str = Query("en"),
-    summary: str = Query(None)  # optional
+    summary: str | None = Query(None),
 ):
-    try:
-        # Use passed summary if available, else generate
-        if summary is None:
-            summary = summarize_youtube(url, lang)
-
-        yt_write_task = Task(
-            description=f"given a summary {summary}.",
-            expected_output=f'using the info from the {summary} create the content for the blog',
-            tools=[],
-            agent=blog_writer,
-            async_execution=False
-        )
-
-        crew = Crew(agents=[blog_writer], tasks=[yt_write_task])
-        result = crew.kickoff()
-
-        response_text = ""
-        if hasattr(result, "raw") and result.raw:
-            response_text = result.raw
-        elif hasattr(result, "output") and result.output:
-            response_text = str(result.output)
-        elif hasattr(result, "results") and len(result.results) > 0:
-            r = result.results[0]
-            response_text = getattr(r, "raw", "") or getattr(r, "output", "")
-        else:
-            response_text = "No valid output from model."
-
-        response_text = response_text.strip()
-        return {
-            "response": response_text
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return run(request, url, lang, blog_work("youtube", summary))
 
 
 @app.get("/generate-blog/web")
-async def generate_blog_from_web(url: str = Query(...),summary: str = Query(None)):
-    try:
-        if summary is None:
-            summary = summarize_web(url)
-        web_write_task = Task(
-            description=(
-                f"given a summary {summary}."
-            ),
-            expected_output=f'using the info from the {summary} create the content for the blog',
-            tools=[],
-            agent=blog_writer,
-            async_execution=False,
-        )
-        crew = Crew(agents=[blog_writer], tasks=[web_write_task])
-        result = crew.kickoff()
-        response_text = ""
-        if hasattr(result, "raw") and result.raw:
-            response_text = result.raw
-        elif hasattr(result, "output") and result.output:
-            response_text = str(result.output)
-        elif hasattr(result, "results") and len(result.results) > 0:
-            r = result.results[0]
-            response_text = getattr(r, "raw", "") or getattr(r, "output", "")
-        else:
-            response_text = "No valid output from model."
-
-        response_text = response_text.strip()
-        return {
-            "response": response_text
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def generate_blog_from_web(
+    request: Request,
+    url: str = Query(...),
+    lang: str = Query("en"),
+    summary: str | None = Query(None),
+):
+    return run(request, url, lang, blog_work("web", summary))
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
+    import os
+
+    import uvicorn
+
+    uvicorn.run("main:app", host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
