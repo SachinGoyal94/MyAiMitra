@@ -1,371 +1,259 @@
+"""Course Guidance: a skills analysis, course content and a quiz for any subject.
+
+Three agents work one after the other (design the curriculum, write the
+content, set the quiz), each looking things up on the web first.
+
+Run locally:            uvicorn main:app --port 8004
+Interactive API docs:   /docs
+"""
+
 import os
-from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
-from crewai import LLM, Agent, Task, Crew
-from datetime import datetime
-from typing import Type, Any
+
+# Usage traces go to crewAI's telemetry service unless this is set, so it must
+# come before crewai is imported.
+os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
+
+import ipaddress
+import logging
+import re
+import threading
 import time
+from datetime import datetime
 
-load_dotenv()
+from config import (
+    CORS_ORIGINS,
+    GEMINI_KEY,
+    GEMINI_MODEL,
+    GENERATION_TIME_LIMIT_SECONDS,
+    LOG_LEVEL,
+    MAX_CONCURRENT_GENERATIONS,
+    MAX_COURSE_LENGTH,
+    MODEL_TIMEOUT_SECONDS,
+    RATE_LIMIT,
+    TAVILY_KEY,
+)
+from crewai import LLM, Agent, Crew, Task
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from research import ResearchTool
 
-gemini_key = os.getenv("GEMINI_KEY")
-if not gemini_key:
-    raise ValueError("❌ GEMINI_KEY missing in .env file")
+logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("course_gen")
 
-gemini_llm = LLM(
-    model="gemini/gemini-3.1-flash-lite-preview",
-    api_key=gemini_key
+app = FastAPI(
+    title="AI Curriculum Generator API",
+    description="Generate a skills analysis, course content and a quiz using Gemini + CrewAI",
+    version="3.0",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
-tavily_key = os.getenv("TAVILY_KEY")
-if not tavily_key:
-    raise ValueError("❌ TAVILY_KEY missing in .env file")
 
-os.environ["TAVILY_API_KEY"] = tavily_key
-
-from langchain_community.utilities import WikipediaAPIWrapper
-from langchain_community.tools import WikipediaQueryRun
-from langchain_tavily import TavilySearch
-from crewai.tools import BaseTool
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Log the real error, return a generic message (no internals to the client)."""
+    log.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
-class CourseInput(BaseModel):
-    """Input schema for course name"""
-    course: str = Field(..., description="The name of the course to analyze")
+class CourseRequest(BaseModel):
+    course: str = Field(..., description="The name of the subject to build a course for")
 
 
-class AdvancedSkillDiscovery(BaseTool):
-    name: str = "Advanced Skill Discovery Tool"
-    description: str = "Comprehensive skill analysis with industry trends and certifications. Input: course name as string."
-    args_schema: Type[BaseModel] = CourseInput
+class ModelNotConfiguredError(Exception):
+    pass
 
-    def _run(self, course: str) -> str:
-        """Run skill discovery analysis"""
+
+class GenerationError(Exception):
+    """Nothing could be generated. The message is safe to show."""
+
+
+class GenerationTimeout(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ in-memory rate limit
+_hits: dict[str, list[float]] = {}
+_hits_lock = threading.Lock()
+
+
+class GenerationSlots:
+    """How many courses may be generated at once: each one runs several long model calls."""
+
+    def __init__(self, size: int):
+        self.size = size
+        self._semaphore = threading.BoundedSemaphore(size)
+        self._lock = threading.Lock()
+        self.running = 0
+
+    def acquire(self) -> bool:
+        if not self._semaphore.acquire(blocking=False):
+            return False
+        with self._lock:
+            self.running += 1
+        return True
+
+    def release(self) -> None:
+        with self._lock:
+            self.running -= 1
+        self._semaphore.release()
+
+
+_slots = GenerationSlots(MAX_CONCURRENT_GENERATIONS)
+
+
+def allow_request(key: str, limit: int | None = None, window_seconds: float = 60.0) -> bool:
+    """Sliding-window counter per key, inside this worker process."""
+    if limit is None:
+        limit = RATE_LIMIT
+    if limit <= 0:
+        return True
+    now = time.monotonic()
+    with _hits_lock:
+        recent = [stamp for stamp in _hits.get(key, []) if now - stamp < window_seconds]
+        if len(recent) >= limit:
+            _hits[key] = recent
+            return False
+        recent.append(now)
+        _hits[key] = recent
+        if len(_hits) > 10000:
+            _hits.clear()
+    return True
+
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
         try:
-            # Validate input
-            if not course or not isinstance(course, str):
-                return "Error: Invalid course name provided"
-
-            course = course.strip()
-            print(f"🔍 Running skill discovery for: {course}")
-
-            search_tool = TavilySearch(topic="general", max_results=5)
-            queries = [
-                f"{course} essential skills 2024 industry requirements",
-                f"{course} career path roadmap certification",
-                f"{course} job market demand salary trends"
-            ]
-
-            results = ""
-            for q in queries:
-                try:
-                    time.sleep(0.5)  # Rate limiting
-                    search_result = search_tool.invoke({'query': q})
-                    results += f"\n=== {q} ===\n{str(search_result)[:800]}\n"
-                except Exception as e:
-                    print(f"Search error for '{q}': {e}")
-                    continue
-
-            analysis_prompt = f"""You are a senior career advisor specializing in {course}.
-Based on this research data, create a detailed skills analysis:
-
-{results}
-
-Structure your analysis:
-
-🎯 SKILL CATEGORIES & BREAKDOWN
-
-1. FOUNDATIONAL SKILLS (Must-Have)
-- Core concepts every beginner needs
-- Basic tools and technologies
-
-2. INTERMEDIATE SKILLS (Career Building)
-- Advanced concepts for job readiness
-- Popular frameworks and tools
-
-3. ADVANCED/EXPERT SKILLS (Specialization)
-- Cutting-edge technologies
-- Leadership skills
-
-4. SOFT SKILLS & COMPLEMENTARY ABILITIES
-- Communication and collaboration
-- Project management
-
-📊 MARKET ANALYSIS
-- Current job market demand
-- Salary expectations by skill level
-- Industry growth trends
-
-🏆 CERTIFICATION & LEARNING PATHS
-- Recommended certifications
-- Best learning resources
-- Timeline expectations
-
-🔮 FUTURE TRENDS & EMERGING SKILLS
-- Technologies to watch
-- Future-proofing strategies
-
-Keep response comprehensive but under 3000 words."""
-
-            response = gemini_llm.call(analysis_prompt)
-
-            # Handle different response types
-            if hasattr(response, 'content'):
-                return str(response.content)[:5000]
-            return str(response)[:5000]
-
-        except Exception as e:
-            error_msg = f"Error during skill discovery: {str(e)[:300]}"
-            print(error_msg)
-            return error_msg
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
+    return request.client.host if request.client else "unknown"
 
 
-class MultisourceContentCreator(BaseTool):
-    name: str = "Advanced Educational Content Creator"
-    description: str = "Creates comprehensive learning content with examples from web and Wikipedia. Input: course name as string."
-    args_schema: Type[BaseModel] = CourseInput
-
-    def _run(self, course: str) -> str:
-        """Create educational content"""
-        try:
-            # Validate input
-            if not course or not isinstance(course, str):
-                return "Error: Invalid course name provided"
-
-            course = course.strip()
-            print(f"📚 Creating content for: {course}")
-
-            search_tool = TavilySearch(topic="general", max_results=5)
-            data = ""
-
-            for q in [f"{course} tutorial", f"{course} projects", f"{course} advanced guide"]:
-                try:
-                    time.sleep(0.5)
-                    search_result = search_tool.invoke({'query': q})
-                    data += f"\n=== {q} ===\n{str(search_result)[:600]}\n"
-                except Exception as e:
-                    print(f"Search error: {e}")
-                    continue
-
-            try:
-                wiki_api = WikipediaAPIWrapper(top_k_results=2)
-                wiki_tool = WikipediaQueryRun(api_wrapper=wiki_api)
-                wiki = wiki_tool.run(course)
-                data += f"\n=== Wikipedia ===\n{str(wiki)[:800]}\n"
-            except Exception as e:
-                print(f"Wikipedia error: {e}")
-
-            prompt = f"""Create comprehensive educational content for {course}.
-
-Research data:
-{data}
-
-Include:
-1. Course outline with 6-8 major modules
-2. Key concepts with clear explanations
-3. 4 practical projects (beginner to advanced)
-4. Learning resources and next steps
-
-Keep under 4000 words, practical and actionable."""
-
-            response = gemini_llm.call(prompt)
-
-            if hasattr(response, 'content'):
-                return str(response.content)[:6000]
-            return str(response)[:6000]
-
-        except Exception as e:
-            error_msg = f"Error during content creation: {str(e)[:300]}"
-            print(error_msg)
-            return error_msg
+# ------------------------------------------------------------------ model access
+_llm: LLM | None = None
 
 
-class IntelligentQuizCreator(BaseTool):
-    name: str = "Intelligent Assessment Creator"
-    description: str = "Generates detailed quizzes with analytics. Input: course name as string."
-    args_schema: Type[BaseModel] = CourseInput
-
-    def _run(self, course: str) -> str:
-        """Create quiz questions"""
-        try:
-            # Validate input
-            if not course or not isinstance(course, str):
-                return "Error: Invalid course name provided"
-
-            course = course.strip()
-            print(f"❓ Creating quiz for: {course}")
-
-            search_tool = TavilySearch(topic="general", max_results=3)
-            data = ""
-
-            for q in [f"{course} interview questions", f"{course} assessment"]:
-                try:
-                    time.sleep(0.5)
-                    search_result = search_tool.invoke({'query': q})
-                    data += f"\n=== {q} ===\n{str(search_result)[:500]}\n"
-                except Exception as e:
-                    print(f"Search error: {e}")
-                    continue
-
-            prompt = f"""Create 30 advanced quiz questions for {course}.
-
-Reference data:
-{data}
-
-Requirements:
-- 10 beginner questions (foundational concepts)
-- 10 intermediate questions (practical application)
-- 10 advanced questions (expert-level scenarios)
-- Multiple choice format (4 options: A, B, C, D)
-- Mark correct answer clearly
-- Provide detailed explanation for each answer
-
-Keep under 4000 words total."""
-
-            response = gemini_llm.call(prompt)
-
-            if hasattr(response, 'content'):
-                return str(response.content)[:6000]
-            return str(response)[:6000]
-
-        except Exception as e:
-            error_msg = f"Error creating quiz: {str(e)[:300]}"
-            print(error_msg)
-            return error_msg
+def get_llm() -> LLM:
+    global _llm
+    if not GEMINI_KEY:
+        raise ModelNotConfiguredError("GEMINI_KEY is not set")
+    if _llm is None:
+        _llm = LLM(model=f"gemini/{GEMINI_MODEL}", api_key=GEMINI_KEY, timeout=MODEL_TIMEOUT_SECONDS, max_retries=1)
+    return _llm
 
 
-# Initialize tools
-Skill_tool = AdvancedSkillDiscovery()
-Notes_tool = MultisourceContentCreator()
-Quiz_tool = IntelligentQuizCreator()
+# ------------------------------------------------------------------ the crew
+CURRICULUM_DESIGNER = {
+    "role": "Curriculum Designer",
+    "goal": (
+        "Design a world-class, industry-aligned curriculum for {course} that bridges the gap between "
+        "academic learning and professional requirements. Create a comprehensive skill roadmap that prepares "
+        "learners for immediate career impact while building long-term expertise."
+    ),
+    "backstory": (
+        "You are a renowned curriculum designer with 15+ years of experience creating educational "
+        "programs for top-tier universities and Fortune 500 companies. You have personally trained over 10,000 "
+        "professionals and have deep insights into what separates successful learners from the rest.\n\n"
+        "Your specialty is creating learning paths that are:\n"
+        "- Immediately practical and job-relevant\n"
+        "- Progressive and skill-building\n"
+        "- Aligned with current industry demands\n"
+        "- Adaptable to different learning styles\n"
+        "- Measurable in terms of career outcomes\n\n"
+        "You stay current with industry trends by regularly consulting with hiring managers, senior practitioners, "
+        "and analyzing job market data."
+    ),
+}
 
-# Agents with simplified configuration
-curriculum_creator_agent = Agent(
-    role="Curriculum Designer",
-    goal="""Design a world-class, industry-aligned curriculum for {course} that bridges the gap between 
-        academic learning and professional requirements. Create a comprehensive skill roadmap that prepares 
-        learners for immediate career impact while building long-term expertise.""",
-    backstory="""You are a renowned curriculum designer with 15+ years of experience creating educational 
-    programs for top-tier universities and Fortune 500 companies. You have personally trained over 10,000 
-    professionals and have deep insights into what separates successful learners from the rest.
+CONTENT_WRITER = {
+    "role": "Master Educational Content Strategist & Technical Writer",
+    "goal": (
+        "Create exceptional educational content for {course} that combines theoretical depth with "
+        "practical application. Transform complex concepts into engaging, memorable learning experiences "
+        "that stick with students long after they complete the course."
+    ),
+    "backstory": (
+        "You are a master educator and technical writer who has authored 12 bestselling technical "
+        "books and created content for leading educational platforms like Coursera, Udemy, and Khan Academy. "
+        "Your content has been viewed by over 2 million learners worldwide.\n\n"
+        "Your unique approach combines:\n"
+        "- Deep technical expertise across multiple domains\n"
+        "- Exceptional ability to explain complex concepts simply\n"
+        "- Real-world experience from working in industry\n"
+        "- Understanding of different learning styles and preferences\n"
+        "- Mastery of adult learning principles and cognitive science\n\n"
+        "You're known for creating content that is:\n"
+        "- Immediately applicable to real-world problems\n"
+        "- Rich with practical examples and case studies\n"
+        "- Structured for optimal knowledge retention\n"
+        "- Engaging and maintains learner interest\n"
+        "- Progressive in complexity while remaining accessible"
+    ),
+}
 
-    Your specialty is creating learning paths that are:
-    - Immediately practical and job-relevant
-    - Progressive and skill-building
-    - Aligned with current industry demands
-    - Adaptable to different learning styles
-    - Measurable in terms of career outcomes
+QUIZ_MAKER = {
+    "role": "Senior Learning Assessment Specialist & Educational Psychologist",
+    "goal": (
+        "Design sophisticated, multi-dimensional assessments for {course} that not only test knowledge "
+        "but also identify learning gaps, measure practical application ability, and provide personalized "
+        "learning recommendations. Create assessments that serve as both evaluation tools and learning "
+        "experiences themselves."
+    ),
+    "backstory": (
+        "You are a leading educational psychologist and assessment specialist with a Ph.D. in "
+        "Cognitive Psychology and 20+ years of experience designing high-stakes assessments for professional "
+        "certifications, university programs, and corporate training initiatives.\n\n"
+        "Your assessment philosophy is built on:\n"
+        "- Evidence-based measurement of competency\n"
+        "- Adaptive difficulty that challenges without overwhelming\n"
+        "- Diagnostic capabilities that identify specific knowledge gaps\n"
+        "- Real-world scenario-based questions that test application\n"
+        "- Multi-modal assessment approaches (analytical, practical, creative)"
+    ),
+}
 
-    You stay current with industry trends by regularly consulting with hiring managers, senior practitioners, 
-    and analyzing job market data. Your curricula have a 95% job placement rate within 6 months of completion.""",
-    tools=[Skill_tool],
-    memory=False,  # Disabled to prevent context overflow
-    allow_delegation=False,  # Simplified to prevent errors
-    llm=gemini_llm,
-    verbose=True
-)
-
-content_writer = Agent(
-    role="Master Educational Content Strategist & Technical Writer",
-    goal="""Create exceptional educational content for {course} that combines theoretical depth with 
-    practical application. Transform complex concepts into engaging, memorable learning experiences 
-    that stick with students long after they complete the course.""",
-    backstory="""You are a master educator and technical writer who has authored 12 bestselling technical 
-    books and created content for leading educational platforms like Coursera, Udemy, and Khan Academy. 
-    Your content has been viewed by over 2 million learners worldwide.
-
-    Your unique approach combines:
-    - Deep technical expertise across multiple domains
-    - Exceptional ability to explain complex concepts simply
-    - Real-world experience from working in industry
-    - Understanding of different learning styles and preferences
-    - Mastery of adult learning principles and cognitive science
-
-    You're known for creating content that is:
-    - Immediately applicable to real-world problems
-    - Rich with practical examples and case studies
-    - Structured for optimal knowledge retention
-    - Engaging and maintains learner interest
-    - Progressive in complexity while remaining accessible
-
-    Your students consistently achieve higher job placement rates and salary increases compared to 
-    traditional educational programs.""",
-    tools=[Notes_tool],
-    memory=False,
-    allow_delegation=False,
-    llm=gemini_llm,
-    verbose=True
-)
-
-quiz_maker = Agent(
-    role="Senior Learning Assessment Specialist & Educational Psychologist",
-    goal="""Design sophisticated, multi-dimensional assessments for {course} that not only test knowledge 
-    but also identify learning gaps, measure practical application ability, and provide personalized 
-    learning recommendations. Create assessments that serve as both evaluation tools and learning 
-    experiences themselves.""",
-    backstory="""You are a leading educational psychologist and assessment specialist with a Ph.D. in 
-    Cognitive Psychology and 20+ years of experience designing high-stakes assessments for professional 
-    certifications, university programs, and corporate training initiatives.
-
-    Your assessment philosophy is built on:
-    - Evidence-based measurement of competency
-    - Adaptive difficulty that challenges without overwhelming
-    - Diagnostic capabilities that identify specific knowledge gaps
-    - Real-world scenario-based questions that test application
-    - Multi-modal assessment approaches (analytical, practical, creative)
-
-    Your assessments are used by:
-    - Top-tier universities for admission and placement
-    - Fortune 500 companies for hiring and promotion decisions
-    - Professional certification bodies for credentialing
-    - Government agencies for skill validation
-
-    You pioneered the "Learning-Through-Assessment" methodology where each question is designed to 
-    teach something new while measuring existing knowledge. Your assessments have a 0.97 reliability 
-    coefficient and are validated across diverse populations.""",
-    tools=[Quiz_tool],
-    memory=False,
-    allow_delegation=False,
-    llm=gemini_llm,
-    verbose=True
-)
-
-# Tasks
-skill_research_task = Task(
-    description="""Conduct a comprehensive, market-aligned skills analysis for {course}.
+SKILLS_TASK = {
+    "description": """Conduct a comprehensive, market-aligned skills analysis for {course}.
 
 Your analysis must include:
 
-🔍 COMPREHENSIVE SKILL MAPPING
-1. Foundation Skills: Core concepts every beginner must master
-2. Professional Skills: Job-ready competencies for entry-level positions  
-3. Advanced Skills: Senior-level expertise and specialization areas
-4. Future Skills: Emerging competencies for career longevity
+1. COMPREHENSIVE SKILL MAPPING
+- Foundation Skills: Core concepts every beginner must master
+- Professional Skills: Job-ready competencies for entry-level positions
+- Advanced Skills: Senior-level expertise and specialization areas
+- Future Skills: Emerging competencies for career longevity
 
-📊 MARKET INTELLIGENCE 
-1. Current Demand: Job posting analysis and hiring trends
-2. Salary Benchmarks: Compensation by skill level and geography
-3. Growth Projections: 3-5 year outlook for the field
-4. Skill Gaps: Where supply doesn't meet demand
+2. MARKET INTELLIGENCE
+- Current Demand: Job posting analysis and hiring trends
+- Salary Benchmarks: Compensation by skill level and geography
+- Growth Projections: 3-5 year outlook for the field
+- Skill Gaps: Where supply doesn't meet demand
 
-🎯 LEARNING PATHWAY DESIGN
-1. Prerequisite Analysis: What learners need before starting
-2. Skill Dependencies: Which skills build upon others
-3. Time-to-Competency: Realistic learning timelines
-4. Milestone Markers: How to measure progress
+3. LEARNING PATHWAY DESIGN
+- Prerequisite Analysis: What learners need before starting
+- Skill Dependencies: Which skills build upon others
+- Time-to-Competency: Realistic learning timelines
+- Milestone Markers: How to measure progress
 
-🏆 CERTIFICATION & VALIDATION
-1. Industry Certifications: Most valuable credentials to pursue
-2. Portfolio Requirements: What projects demonstrate competency
-3. Interview Preparation: Technical skills commonly tested
-4. Continuous Learning: How to stay current post-completion
+4. CERTIFICATION & VALIDATION
+- Industry Certifications: Most valuable credentials to pursue
+- Portfolio Requirements: What projects demonstrate competency
+- Interview Preparation: Technical skills commonly tested
+- Continuous Learning: How to stay current post-completion
 
-Use the Advanced Skill Discovery Tool to gather current market data.""",
-
-    expected_output="""A comprehensive skills analysis document containing:
+Use the skill_market_research tool to gather current market data.""",
+    "expected_output": """A comprehensive skills analysis document containing:
 1. Executive Summary (2-3 paragraphs)
-2. Detailed Skills Taxonomy (Foundation → Professional → Advanced → Future)
+2. Detailed Skills Taxonomy (Foundation, Professional, Advanced, Future)
 3. Market Analysis with data and trends
 4. Learning Pathway Recommendations
 5. Certification and Validation Framework
@@ -373,32 +261,29 @@ Use the Advanced Skill Discovery Tool to gather current market data.""",
 7. Next Steps for Curriculum Development
 
 The output should be detailed enough to guide the creation of a professional-grade curriculum.""",
+}
 
-    tools=[Skill_tool],
-    agent=curriculum_creator_agent
-)
-
-content_task = Task(
-    description="""Create exceptional, comprehensive educational content for {course} that transforms learners from 
-    beginners to job-ready professionals.
+CONTENT_TASK = {
+    "description": """Create exceptional, comprehensive educational content for {course} that transforms learners from
+beginners to job-ready professionals.
 
 CONTENT CREATION REQUIREMENTS:
 
-📚 COMPREHENSIVE COVERAGE
-1. Conceptual Foundation: Core principles explained with real-world analogies
-2. Technical Implementation: Step-by-step guides with code examples
-3. Practical Projects: 4-6 progressive projects from basic to portfolio-worthy
-4. Industry Context: Current best practices and emerging trends
-5. Troubleshooting Guide: Common issues and debugging strategies
+1. COMPREHENSIVE COVERAGE
+- Conceptual Foundation: Core principles explained with real-world analogies
+- Technical Implementation: Step-by-step guides with code examples
+- Practical Projects: 4-6 progressive projects from basic to portfolio-worthy
+- Industry Context: Current best practices and emerging trends
+- Troubleshooting Guide: Common issues and debugging strategies
 
-🎯 LEARNING EXPERIENCE DESIGN
-1. Multiple Learning Modalities: Visual, auditory, kinesthetic approaches
-2. Progressive Complexity: Each section builds naturally on previous knowledge
-3. Immediate Application: Every concept followed by hands-on practice
-4. Real-World Relevance: Examples from actual industry scenarios
-5. Engagement Elements: Stories, case studies, and memorable examples
+2. LEARNING EXPERIENCE DESIGN
+- Multiple Learning Modalities: Visual, auditory, kinesthetic approaches
+- Progressive Complexity: Each section builds naturally on previous knowledge
+- Immediate Application: Every concept followed by hands-on practice
+- Real-World Relevance: Examples from actual industry scenarios
+- Engagement Elements: Stories, case studies, and memorable examples
 
-🏗️ PRACTICAL PROJECT PORTFOLIO
+3. PRACTICAL PROJECT PORTFOLIO
 
 Project 1 - Foundation Builder (Week 1-2)
 - Basic implementation showcasing core concepts
@@ -420,9 +305,8 @@ Project 4 - Portfolio Capstone (Week 7-8)
 - End-to-end development lifecycle
 - Presentation and communication components
 
-Use the Advanced Educational Content Creator tool to gather examples and resources.""",
-
-    expected_output="""A comprehensive educational content package including:
+Use the learning_material_research tool to gather examples and resources.""",
+    "expected_output": """A comprehensive educational content package including:
 
 1. Complete Course Content (8-10 major modules)
    - Detailed explanations with examples
@@ -445,63 +329,54 @@ Use the Advanced Educational Content Creator tool to gather examples and resourc
    - Community and learning platforms
 
 The content should be immediately usable for self-study or instructor-led training.""",
+}
 
-    tools=[Notes_tool],
-    agent=content_writer,
-    context=[skill_research_task]
-)
-
-quiz_task = Task(
-    description="""Design a sophisticated, multi-dimensional assessment system for {course}.
+QUIZ_TASK = {
+    "description": """Design a sophisticated, multi-dimensional assessment system for {course}.
 
 ASSESSMENT DESIGN REQUIREMENTS:
 
-🎯 COMPREHENSIVE EVALUATION FRAMEWORK
-1. Knowledge Assessment: Understanding of core concepts and principles
-2. Application Testing: Ability to apply concepts to new situations  
-3. Analysis Challenges: Problem-solving and critical thinking skills
-4. Synthesis Projects: Creating solutions and combining multiple concepts
-5. Evaluation Scenarios: Judging quality and making professional decisions
+1. COMPREHENSIVE EVALUATION FRAMEWORK
+- Knowledge Assessment: Understanding of core concepts and principles
+- Application Testing: Ability to apply concepts to new situations
+- Analysis Challenges: Problem-solving and critical thinking skills
+- Synthesis Projects: Creating solutions and combining multiple concepts
+- Evaluation Scenarios: Judging quality and making professional decisions
 
-📊 MULTI-LEVEL DIFFICULTY PROGRESSION
+2. MULTI-LEVEL DIFFICULTY PROGRESSION
 
-Foundation Level (Questions 1-10) - Bloom's Level 1-2
+Foundation Level (Questions 1-10)
 - Core concept recognition and understanding
 - Basic terminology and definitions
 - Simple application of fundamental principles
 - Success Rate Target: 80-90% for course completers
 
-Professional Level (Questions 11-20) - Bloom's Level 3-4
+Professional Level (Questions 11-20)
 - Real-world scenario problem-solving
 - Tool selection and methodology decisions
 - Integration of multiple concepts
 - Success Rate Target: 70-80% for job-ready learners
 
-Expert Level (Questions 21-30) - Bloom's Level 5-6
+Expert Level (Questions 21-30)
 - Complex system design and architecture
 - Performance optimization and trade-off analysis
 - Leadership and strategic decision-making
 - Success Rate Target: 60-70% for senior practitioners
 
-🧠 ADVANCED QUESTION DESIGN
+3. ADVANCED QUESTION DESIGN
 - Scenario-Based Questions (40% of assessment)
 - Multi-Select Questions (25% of assessment)
 - Analytical Questions (25% of assessment)
 - Strategic Questions (10% of assessment)
 
-📈 INTELLIGENT FEEDBACK SYSTEM
-- Detailed Answer Explanations
-- Performance Analytics
-- Adaptive Learning Recommendations
-
-Use the Intelligent Assessment Creator tool to gather sample questions and industry standards.""",
-
-    expected_output="""A comprehensive assessment package containing:
+Use the assessment_research tool to gather sample questions and industry standards.""",
+    "expected_output": """A comprehensive assessment package containing:
 
 1. Primary Assessment (30 questions)
    - 10 Foundation + 10 Professional + 10 Expert level
    - Multiple question types with realistic scenarios
    - Progressive difficulty and comprehensive coverage
+   - Each multiple-choice question lists options A) to D) and states the correct answer
 
 2. Complete Answer Key with Explanations
    - Detailed rationale for each correct answer
@@ -521,117 +396,201 @@ Use the Intelligent Assessment Creator tool to gather sample questions and indus
    - Next-step learning pathway suggestions
    - Advanced challenge options for high performers
 
-The assessment should serve as a capstone evaluation that learners can use to 
+The assessment should serve as a capstone evaluation that learners can use to
 validate their readiness for professional roles in {course}.""",
-
-    tools=[Quiz_tool],
-    agent=quiz_maker,
-    context=[content_task]
-)
-
-# FastAPI App
-app = FastAPI(
-    title="AI Curriculum Generator API",
-    description="Generate curriculum, content, and quizzes using Gemini + CrewAI",
-    version="2.0"
-)
+}
 
 
-class CourseRequest(BaseModel):
-    course: str
+def build_crew(course: str) -> tuple[Crew, list[Task]]:
+    """A fresh crew for one request: agents, tools and tasks are never shared between requests."""
+    llm = get_llm()
+    skills_research = ResearchTool(
+        name="skill_market_research",
+        description=(
+            "Finds the skills a subject requires today: industry requirements, career paths and "
+            "certifications, job-market demand and salary trends. Input: the course subject."
+        ),
+        queries=[
+            "{course} essential skills {year} industry requirements",
+            "{course} career path roadmap certification",
+            "{course} job market demand salary trends",
+        ],
+    )
+    material_research = ResearchTool(
+        name="learning_material_research",
+        description=(
+            "Finds tutorials, project ideas and advanced guides for a subject on the web, plus a short "
+            "Wikipedia overview. Input: the course subject."
+        ),
+        queries=["{course} tutorial", "{course} projects", "{course} advanced guide"],
+        with_wikipedia=True,
+    )
+    assessment_research = ResearchTool(
+        name="assessment_research",
+        description="Finds interview questions and assessment examples for a subject. Input: the course subject.",
+        queries=["{course} interview questions", "{course} assessment"],
+    )
 
-    class Config:
-        title = "CourseRequestModel"
+    def agent(profile: dict, tool: ResearchTool) -> Agent:
+        return Agent(
+            role=profile["role"],
+            goal=profile["goal"].replace("{course}", course),
+            backstory=profile["backstory"],
+            tools=[tool],
+            llm=llm,
+            verbose=False,
+            memory=False,  # keeps what one visitor asked out of the next visitor's course
+            allow_delegation=False,
+            max_iter=5,
+        )
+
+    curriculum_designer = agent(CURRICULUM_DESIGNER, skills_research)
+    content_writer = agent(CONTENT_WRITER, material_research)
+    quiz_maker = agent(QUIZ_MAKER, assessment_research)
+
+    skills_task = Task(
+        name="skills_analysis",
+        description=SKILLS_TASK["description"],
+        expected_output=SKILLS_TASK["expected_output"],
+        agent=curriculum_designer,
+    )
+    content_task = Task(
+        name="course_content",
+        description=CONTENT_TASK["description"],
+        expected_output=CONTENT_TASK["expected_output"],
+        agent=content_writer,
+        context=[skills_task],
+    )
+    quiz_task = Task(
+        name="quiz",
+        description=QUIZ_TASK["description"],
+        expected_output=QUIZ_TASK["expected_output"],
+        agent=quiz_maker,
+        context=[content_task],
+    )
+    crew = Crew(
+        agents=[curriculum_designer, content_writer, quiz_maker],
+        tasks=[skills_task, content_task, quiz_task],
+        verbose=False,
+        process="sequential",
+    )
+    return crew, [skills_task, content_task, quiz_task]
 
 
+def run_crew(crew: Crew, course: str) -> None:
+    """Run the crew on its own thread, so a stuck call cannot hold the request forever."""
+    outcome: dict = {}
+
+    def work():
+        try:
+            outcome["result"] = crew.kickoff(inputs={"course": course})
+        except Exception as exc:
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=work, name="course-generation", daemon=True)
+    worker.start()
+    worker.join(GENERATION_TIME_LIMIT_SECONDS)
+    if worker.is_alive():
+        raise GenerationTimeout
+    if "error" in outcome:
+        raise outcome["error"]
+
+
+def section_text(task: Task) -> str:
+    output = getattr(task, "output", None)
+    return str(getattr(output, "raw", "") or "").strip()
+
+
+def generate_course(course: str) -> dict:
+    """Run the three agents and collect their sections. Keeps what was produced when a later step fails."""
+    crew, tasks = build_crew(course)
+    failure = None
+    try:
+        run_crew(crew, course)
+    except GenerationTimeout:
+        failure = "ran out of time"
+    except Exception:
+        log.exception("Course generation for '%s' failed", course)
+        failure = "failed"
+    if failure:
+        log.warning(
+            "Course generation for '%s' %s after finishing %d of 3 sections",
+            course,
+            failure,
+            sum(bool(section_text(task)) for task in tasks),
+        )
+
+    sections = [section_text(task) for task in tasks]
+    if not any(sections):
+        if failure == "ran out of time":
+            raise GenerationTimeout
+        raise GenerationError("The course could not be generated. Please try again in a moment.")
+    note = "This section could not be generated this time. Please try again."
+    return {
+        "course": course,
+        "generated_at": datetime.now().isoformat(),
+        "skills_analysis": sections[0] or note,
+        "content": sections[1] or note,
+        "quiz": sections[2] or note,
+        "complete": all(sections),
+    }
+
+
+# ------------------------------------------------------------------ routes
 @app.get("/")
-async def root():
+def root():
     return {"message": "✅ AI Curriculum Backend is running successfully!"}
 
 
+@app.get("/health")
+def health():
+    return {
+        "status": "healthy",
+        "service": "course-guidance",
+        "model_configured": bool(GEMINI_KEY),
+        "search_configured": bool(TAVILY_KEY),
+        "generations_running": _slots.running,
+    }
+
+
+UNSAFE_CHARACTERS = re.compile(r"[{}<>\\\x00-\x1f\x7f]")  # template braces, markup, backslash, control characters
+
+
 @app.post("/generate/course")
-async def generate_course(request: CourseRequest):
-    try:
-        print(f"\n{'=' * 60}")
-        print(f"🚀 Starting course generation for: {request.course}")
-        print(f"{'=' * 60}\n")
-
-        crew = Crew(
-            agents=[curriculum_creator_agent, content_writer, quiz_maker],
-            tasks=[skill_research_task, content_task, quiz_task],
-            verbose=True,
-            process="sequential"
-        )
-
-        result = crew.kickoff(inputs={"course": request.course})
-
-        # Initialize response structure
-        response_data = {
-            "course": request.course,
-            "generated_at": datetime.now().isoformat(),
-            "skills_analysis": "",
-            "content": "",
-            "quiz": ""
-        }
-
-        # Extract individual task outputs if available
-        if hasattr(result, "tasks_output") and result.tasks_output:
-            print(f"\n✅ Processing {len(result.tasks_output)} task outputs\n")
-
-            for i, task_output in enumerate(result.tasks_output):
-                output_text = ""
-
-                # Extract text from task output
-                if hasattr(task_output, "raw"):
-                    output_text = task_output.raw
-                elif hasattr(task_output, "output"):
-                    output_text = str(task_output.output)
-                elif hasattr(task_output, "result"):
-                    output_text = str(task_output.result)
-                else:
-                    output_text = str(task_output)
-
-                # Map to appropriate response field
-                if i == 0:  # skill_research_task
-                    response_data["skills_analysis"] = output_text
-                    print(f"✓ Skills Analysis: {len(output_text)} characters")
-                elif i == 1:  # content_task
-                    response_data["content"] = output_text
-                    print(f"✓ Content: {len(output_text)} characters")
-                elif i == 2:  # quiz_task
-                    response_data["quiz"] = output_text
-                    print(f"✓ Quiz: {len(output_text)} characters")
-        else:
-            # Fallback: return single output
-            if hasattr(result, "raw"):
-                response_data["content"] = result.raw
-            elif hasattr(result, "output"):
-                response_data["content"] = str(result.output)
-            else:
-                response_data["content"] = str(result)
-
-        print(f"\n{'=' * 60}")
-        print("✅ Course generation completed successfully!")
-        print(f"{'=' * 60}\n")
-
-        return response_data
-
-    except Exception as e:
-        import traceback
-        error_trace = traceback.format_exc()
-        print(f"\n{'=' * 60}")
-        print(f"❌ ERROR OCCURRED:")
-        print(f"{'=' * 60}")
-        print(error_trace)
-        print(f"{'=' * 60}\n")
-
+def generate_course_api(payload: CourseRequest, request: Request):
+    if not allow_request(client_ip(request)):
         raise HTTPException(
-            status_code=500,
-            detail=f"Error generating course: {str(e)}"
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many requests. Each course takes a few minutes to prepare; please try again later.",
         )
+    course = payload.course.strip()
+    if not 2 <= len(course) <= MAX_COURSE_LENGTH or UNSAFE_CHARACTERS.search(course):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"course must be 2-{MAX_COURSE_LENGTH} characters and may not contain {{ }} < > \\ or control characters.",
+        )
+    if not GEMINI_KEY:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "The generator is not configured: GEMINI_KEY is missing."
+        )
+    if not _slots.acquire():
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"{MAX_CONCURRENT_GENERATIONS} courses are already being generated. Please try again in a few minutes.",
+        )
+    try:
+        return generate_course(course)
+    except GenerationError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+    except GenerationTimeout as exc:
+        raise HTTPException(
+            status.HTTP_504_GATEWAY_TIMEOUT, "The course took too long to generate. Please try again."
+        ) from exc
+    finally:
+        _slots.release()
+
 
 if __name__ == "__main__":
     import uvicorn
 
-    port = int(os.getenv("PORT", 10000))
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
+    uvicorn.run("main:app", host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
